@@ -37,6 +37,12 @@ pub fn close(weights: &mut Vec<f32>, k: usize) -> usize {
     heir
 }
 
+/// Where pane (tab index) `i` sits in the group with panes `r`; None when
+/// it is not one of them.
+pub fn local(r: &Range<usize>, i: usize) -> Option<usize> {
+    r.contains(&i).then(|| i - r.start)
+}
+
 /// Halves pane `k`'s weight; the new pane, after it, gets the other half.
 pub fn split(weights: &mut Vec<f32>, k: usize) {
     let half = weights[k] / 2.0;
@@ -81,5 +87,12 @@ mod tests {
         let mut w = vec![1.0, 2.0];
         split(&mut w, 1);
         assert_eq!(w, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_pane_outside_the_group_has_no_place_in_it() {
+        assert_eq!(local(&(3..6), 4), Some(1));
+        assert_eq!(local(&(3..6), 2), None);
+        assert_eq!(local(&(3..6), 6), None);
     }
 }

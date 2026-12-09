@@ -1939,8 +1939,13 @@ impl State {
     /// panes' shells.
     fn drag_divider(&mut self, cfg: &Config, i: usize, x: f32) {
         let (_, r) = self.group_of(self.active);
+        // The tab shown or its panes may have changed under the drag.
+        let Some(k) = groups::local(&r, i).filter(|k| k + 1 < r.len()) else {
+            self.divider_drag = None;
+            return;
+        };
         let mut weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
-        layout::drag(&mut weights, i - r.start, x, &self.layout, self.min_pane_px(cfg));
+        layout::drag(&mut weights, k, x, &self.layout, self.min_pane_px(cfg));
         for (tab, w) in self.tabs[r].iter_mut().zip(weights) {
             tab.weight = w;
         }
