@@ -78,6 +78,45 @@ pub struct App {
     gpu_override: Option<GpuBackend>,
 }
 
+/// Shows the window, drawn already. On Windows without the system's open
+/// animation: it fades the window in, and for that moment whatever is
+/// behind it (a browser, say) shows through the dark terminal. Minimizing
+/// and maximizing still animate.
+fn show_window(window: &Window) {
+    #[cfg(windows)]
+    set_transitions(window, false);
+    window.set_visible(true);
+    #[cfg(windows)]
+    set_transitions(window, true);
+}
+
+/// Turns the window's DWM transitions (open, close, minimize, maximize
+/// animations) on or off.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn set_transitions(window: &Window, on: bool) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::core::BOOL;
+    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let disabled = BOOL::from(!on);
+    // SAFETY: `hwnd` is this window's live handle, and the attribute takes
+    // one BOOL, read from `disabled` during the call.
+    let r = unsafe {
+        DwmSetWindowAttribute(
+            HWND(h.hwnd.get() as *mut _),
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disabled as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    };
+    if let Err(e) = r {
+        log::debug!("DWM transitions: {e}");
+    }
+}
+
 /// Whether output at `now` is still shells repainting after the resize at
 /// `resized_at`, rather than something a program printed.
 fn repainting_after_resize(resized_at: Option<Instant>, now: Instant) -> bool {
@@ -3573,7 +3612,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // Draw the first frame before showing the window, so it
                 // never appears blank.
                 st.redraw(&self.cfg);
-                st.window.set_visible(true);
+                show_window(&st.window);
                 let total = crate::STARTED.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
                 st.startup = format!("{total} ms ({})", st.renderer.startup);
                 log::info!("first frame after {}", st.startup);
