@@ -13,7 +13,7 @@ use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
 use crate::chrome::{self, ButtonStyle, Caption, Menu, Metrics, Panel, TextStyle};
-use crate::config::LineNumbers;
+use crate::config::{LineNumbers, TabPosition};
 use crate::highlight::{CodeRows, Span};
 use crate::render::glyphs::{Face, GlyphStyle};
 use crate::render::{Layer, Painter};
@@ -80,6 +80,12 @@ pub enum Hover {
 
 pub struct ChromeView<'a> {
     pub caption: Caption,
+    /// Tabs along the top or in a list on the left, and the first tab
+    /// the list shows.
+    pub position: TabPosition,
+    pub tab_scroll: usize,
+    /// The window's title, shown in the strip above the tab list.
+    pub title: &'a str,
     pub maximized: bool,
     pub titles: Vec<&'a str>,
     pub active: usize,
@@ -280,26 +286,51 @@ fn draw_chat(p: &mut Painter<'_>, pal: &Palette, scale: f32, l: &crate::chat_ui:
 }
 
 fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<'_>) {
-    let bar = chrome::tab_bar(m, c.titles.len(), &c.caption);
+    let bar = chrome::tab_bar(m, c.titles.len(), &c.caption, c.position, c.tab_scroll);
     let bar_bg = tab_bar_background(pal);
     p.rect(Layer::UiShapes, 0.0, 0.0, m.width, bar.height, bar_bg.rgba(1.0));
     let r = m.scale * 6.0;
     let text_y = |rect: &ui::Rect| (rect.y + (rect.h - m.ch) / 2.0).round();
+    let px = |v: f32| (v * m.scale).round();
+    if let Some(list) = bar.list {
+        p.rect(Layer::UiShapes, list.x, list.y, list.w, list.h, bar_bg.rgba(1.0));
+        // The window's title in the strip, as an OS title bar shows it.
+        let x = c.caption.left_inset + px(12.0);
+        let room = ((bar.menu.x - x - px(8.0)) / m.cw).floor().max(0.0) as usize;
+        let count = c.title.chars().count();
+        let shown: String = if count > room { c.title.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect() } else { c.title.to_owned() };
+        let strip = ui::Rect { x, y: 0.0, w: 0.0, h: bar.height };
+        p.text(Layer::UiText, &shown, x, text_y(&strip), pal.ui_dim.rgba(1.0));
+    }
+    let left = bar.list.is_some();
 
     for (i, (slot, title)) in bar.tabs.iter().zip(&c.titles).enumerate() {
+        let t = slot.rect;
+        if t.w <= 0.0 {
+            // Scrolled out of the list.
+            continue;
+        }
         let active = i == c.active;
         let hovered = matches!(c.hover, Hover::Tab(h) | Hover::TabClose(h) if h == i);
-        let t = slot.rect;
-        if active {
+        let inset = px(4.0);
+        if active && left {
+            // The selected row merges into the terminal on its right: round
+            // on the left, square where it meets the terminal.
+            let (y, h) = (t.y + px(2.0), t.h - px(4.0));
+            p.rounded(Layer::UiShapes, t.x + inset, y, t.w - inset, h, r, pal.background.rgba(1.0));
+            p.rect(Layer::UiShapes, t.x + t.w - r, y, r, h, pal.background.rgba(1.0));
+        } else if active {
             // Active tab merges into the terminal below it.
             p.rounded(Layer::UiShapes, t.x, t.y, t.w, t.h + r, r, pal.background.rgba(1.0));
+        } else if hovered && left {
+            p.rounded(Layer::UiShapes, t.x + inset, t.y + px(2.0), t.w - 2.0 * inset, t.h - px(4.0), r, pal.background.mix(bar_bg, 0.5).rgba(1.0));
         } else if hovered {
             p.rounded(Layer::UiShapes, t.x, t.y, t.w, t.h - m.scale * 3.0, r, pal.background.mix(bar_bg, 0.5).rgba(1.0));
         }
         // Title, shortened to fit before the close button.
         // A tab being logged has a red dot before its title.
         let logging = c.logging.get(i).copied().unwrap_or(false);
-        let lead = if logging { 2.0 * m.cw } else { m.cw };
+        let lead = if logging { 2.0 * m.cw } else { m.cw } + if left { inset } else { 0.0 };
         let room = ((slot.close.x - t.x - lead) / m.cw).floor().max(0.0) as usize;
         let shown = fit_tab_title(i, title, room);
         // A lone number is centred: the tab is too narrow for anything else.
@@ -322,7 +353,7 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
         p.text(Layer::UiText, &shown, tx, text_y(&t), color.rgba(1.0));
         if logging {
             let d = (m.cw * 0.5).round().max(4.0);
-            let cx = t.x + m.cw - d / 2.0;
+            let cx = t.x + lead - m.cw - d / 2.0;
             p.rounded(Layer::UiShapes, cx.round(), (t.y + (t.h - d) / 2.0).round(), d, d, d / 2.0, pal.ansi[1].rgba(1.0));
         }
         if active || hovered {
@@ -337,6 +368,9 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
     }
 
     for (rect, hover, is_menu) in [(bar.plus, Hover::Plus, false), (bar.menu, Hover::MenuButton, true)] {
+        if rect.w <= 0.0 {
+            continue;
+        }
         let lit = c.hover == hover || (is_menu && c.menu_open);
         if lit {
             let inset = m.scale * 5.0;
@@ -1009,6 +1043,9 @@ mod tests {
     fn chrome<'a>(titles: Vec<&'a str>) -> ChromeView<'a> {
         ChromeView {
             caption: Caption::NONE,
+            position: TabPosition::Top,
+            tab_scroll: 0,
+            title: "",
             maximized: false,
             titles,
             active: 0,

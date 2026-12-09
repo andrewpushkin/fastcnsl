@@ -22,7 +22,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window, WindowId};
 use crate::ai::{self, AiEvent};
 use crate::chat_ui::{self, ChatPanel};
 use crate::chrome::{self, Action, BookmarkMenu, Caption, Menu, Metrics, OptionsPage, OptionsState, Panel};
-use crate::config::{Config, ConfigWatcher, GpuBackend, Setting, ThemeMode};
+use crate::config::{Config, ConfigWatcher, GpuBackend, Setting, TabPosition, ThemeMode};
 use crate::detect;
 use crate::highlight::{self, CodeHighlighter};
 use crate::history::scroll::Scroller;
@@ -492,6 +492,10 @@ struct State {
     chat_drag: Option<f32>,
     /// Where the tab bar, panes and chat are (see `relayout`).
     layout: layout::Layout,
+    /// Tabs along the top or down the left (the setting), and the first
+    /// tab the list shows.
+    tab_position: TabPosition,
+    tab_scroll: usize,
     /// When the last frame finished, and how long it took to build and
     /// present: output redraws are paced by these.
     last_frame: Instant,
@@ -743,6 +747,8 @@ impl App {
             panel_drag: None,
             chat_drag: None,
             layout: layout::Layout::default(),
+            tab_position: cfg.tab_position,
+            tab_scroll: 0,
             keymap: Keymap::new(&cfg.keys),
             capturing: None,
             pending_keys: None,
@@ -793,6 +799,7 @@ impl App {
             || old.ai.panel_width != cfg.ai.panel_width
             || old.tab_position != cfg.tab_position
         {
+            st.tab_position = cfg.tab_position;
             st.resize_grid(cfg);
         }
         if old.theme != cfg.theme {
@@ -1265,7 +1272,7 @@ impl State {
     }
 
     fn tab_bar(&self) -> chrome::TabBar {
-        chrome::tab_bar(&self.metrics(), self.tabs.len(), &self.caption())
+        chrome::tab_bar(&self.metrics(), self.tabs.len(), &self.caption(), self.tab_position, self.tab_scroll)
     }
 
     /// Window edge under (x, y) when the app draws its own frame.
@@ -1568,6 +1575,7 @@ impl State {
 
     fn select_tab(&mut self, i: usize) {
         self.active = i.min(self.tabs.len() - 1);
+        self.reveal_active_tab();
         self.grid = self.tabs[self.active].grid;
         self.tabs[self.active].activity = false;
         self.selecting = false;
@@ -1786,6 +1794,7 @@ impl State {
         self.relayout(cfg);
         let pane = self.pane();
         let chat = self.chat_layout(cfg);
+        let window_title = self.tab().shell_title.clone().unwrap_or_else(|| self.tab().label.clone());
         let chat_focused = self.tab().chat.focused && self.focused && matches!(self.overlay, Overlay::None);
         // Lock through a cloned handle so the guard doesn't borrow `self.tabs`
         // (the tab bar needs every tab's title while the active tab updates).
@@ -1869,6 +1878,9 @@ impl State {
             };
             let c = ChromeView {
                 caption: self.caption(),
+                position: self.tab_position,
+                tab_scroll: self.tab_scroll,
+                title: &window_title,
                 maximized: self.window.is_maximized(),
                 titles: self.tabs.iter().map(|t| t.label.as_str()).collect(),
                 active: self.active,
@@ -3129,7 +3141,7 @@ impl State {
             return panel.buttons.iter().position(|b| b.rect.contains(x, y)).map_or(Hover::None, Hover::PanelButton);
         }
         let bar = self.tab_bar();
-        if y >= bar.height {
+        if !bar.contains(x, y) {
             return Hover::None;
         }
         let over = |r: Option<ui::Rect>| r.is_some_and(|r| r.contains(x, y));
@@ -3206,7 +3218,7 @@ impl State {
             self.hover = hover;
             self.window.request_redraw();
         }
-        if !matches!(self.overlay, Overlay::None) || y < self.top() {
+        if !matches!(self.overlay, Overlay::None) || self.tab_bar().contains(x, y) {
             // A panel's title strip can be dragged.
             let grab = hover == Hover::None && self.panel(cfg).is_some_and(|p| p.header.contains(x, y));
             self.set_cursor(if grab { CursorIcon::Grab } else { CursorIcon::Default });
@@ -3365,8 +3377,9 @@ impl State {
             return None;
         }
 
-        // Tab bar.
-        if y < self.top() {
+        // Tab bar (or strip and tab list).
+        let bar = self.tab_bar();
+        if bar.contains(x, y) {
             if !pressed {
                 return None;
             }
@@ -3374,7 +3387,7 @@ impl State {
                 (Hover::Minimize, WinitButton::Left) => self.window.set_minimized(true),
                 (Hover::Maximize, WinitButton::Left) => self.window.set_maximized(!self.window.is_maximized()),
                 (Hover::CloseWindow, WinitButton::Left) => return Some(Action::Quit),
-                (Hover::None, WinitButton::Left) if self.custom_title_bar => {
+                (Hover::None, WinitButton::Left) if self.custom_title_bar && y < bar.height => {
                     // Empty bar: drag the window; double-click maximizes.
                     let now = Instant::now();
                     if self.last_bar_click.is_some_and(|t| now - t < MULTI_CLICK) {
@@ -3563,12 +3576,45 @@ impl State {
         }
     }
 
+    /// The wheel over the tab list scrolls it.
+    fn wheel_tab_list(&mut self, delta: MouseScrollDelta) {
+        let Some(whole) = self.wheel_lines(delta) else { return };
+        let rows = self.tab_list_rows();
+        let max = (self.tabs.len() + 1).saturating_sub(rows.max(1));
+        let first = (self.tab_scroll as i64 - i64::from(whole)).clamp(0, max as i64) as usize;
+        if first != self.tab_scroll {
+            self.tab_scroll = first;
+            self.hover = Hover::None;
+            self.window.request_redraw();
+        }
+    }
+
+    /// Rows the tab list has room for.
+    fn tab_list_rows(&self) -> usize {
+        let m = self.metrics();
+        let h = chrome::tab_bar_height(&m);
+        ((m.height - h) / h).floor().max(1.0) as usize
+    }
+
+    /// Scrolls the tab list so the active tab's row is in view.
+    fn reveal_active_tab(&mut self) {
+        self.tab_scroll = chrome::list_scroll(self.tabs.len(), self.tab_list_rows(), self.active, self.tab_scroll);
+    }
+
     fn on_wheel(&mut self, cfg: &Config, delta: MouseScrollDelta) {
         if matches!(self.overlay, Overlay::Options) {
             self.wheel_panel_list(cfg, delta);
             return;
         }
-        if !matches!(self.overlay, Overlay::None) || self.mouse.1 < self.top() {
+        if !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        let bar = self.tab_bar();
+        if bar.list.is_some_and(|l| l.contains(self.mouse.0, self.mouse.1)) {
+            self.wheel_tab_list(delta);
+            return;
+        }
+        if bar.contains(self.mouse.0, self.mouse.1) {
             return;
         }
         if self.on_chat_wheel(cfg, delta) {
