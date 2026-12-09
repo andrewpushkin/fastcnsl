@@ -4,7 +4,7 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
-## Unreleased
+## 0.1.214 (2026-12-09)
 
 - **Split panes**: Ctrl+Shift+E (Cmd+D on macOS) opens a new shell to the
   right of the focused one, in the same tab and, on Linux, the same folder.
