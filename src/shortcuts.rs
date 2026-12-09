@@ -18,6 +18,10 @@ pub enum Command {
     CloseTab,
     NextTab,
     PreviousTab,
+    SplitPane,
+    ClosePane,
+    FocusPaneLeft,
+    FocusPaneRight,
     Find,
     Copy,
     Paste,
@@ -39,11 +43,15 @@ pub enum Command {
 
 impl Command {
     /// Every command, in the order the Options panel lists them.
-    pub const ALL: [Command; 21] = [
+    pub const ALL: [Command; 25] = [
         Command::NewTab,
         Command::CloseTab,
         Command::NextTab,
         Command::PreviousTab,
+        Command::SplitPane,
+        Command::ClosePane,
+        Command::FocusPaneLeft,
+        Command::FocusPaneRight,
         Command::Find,
         Command::Copy,
         Command::Paste,
@@ -70,6 +78,10 @@ impl Command {
             Command::CloseTab => "close_tab",
             Command::NextTab => "next_tab",
             Command::PreviousTab => "previous_tab",
+            Command::SplitPane => "split_pane",
+            Command::ClosePane => "close_pane",
+            Command::FocusPaneLeft => "focus_pane_left",
+            Command::FocusPaneRight => "focus_pane_right",
             Command::Find => "find",
             Command::Copy => "copy",
             Command::Paste => "paste",
@@ -97,6 +109,10 @@ impl Command {
             Command::CloseTab => "Close tab",
             Command::NextTab => "Next tab",
             Command::PreviousTab => "Previous tab",
+            Command::SplitPane => "Split pane",
+            Command::ClosePane => "Close pane",
+            Command::FocusPaneLeft => "Focus pane on the left",
+            Command::FocusPaneRight => "Focus pane on the right",
             Command::Find => "Find",
             Command::Copy => "Copy",
             Command::Paste => "Paste",
@@ -133,6 +149,14 @@ impl Command {
             Command::NextTab => &["Ctrl+Tab", "Ctrl+PageDown"],
             Command::PreviousTab if mac => &["Cmd+Shift+[", "Ctrl+Shift+Tab"],
             Command::PreviousTab => &["Ctrl+Shift+Tab", "Ctrl+PageUp"],
+            Command::SplitPane if mac => &["Cmd+D"],
+            Command::SplitPane => &["Ctrl+Shift+E"],
+            Command::ClosePane if mac => &["Cmd+Shift+W"],
+            Command::ClosePane => &["Ctrl+Shift+Q"],
+            Command::FocusPaneLeft if mac => &["Cmd+Alt+Left"],
+            Command::FocusPaneLeft => &["Ctrl+Shift+Left"],
+            Command::FocusPaneRight if mac => &["Cmd+Alt+Right"],
+            Command::FocusPaneRight => &["Ctrl+Shift+Right"],
             Command::Find if mac => &["Cmd+F"],
             Command::Find => &["Ctrl+Shift+F"],
             Command::Copy if mac => &["Cmd+C"],
@@ -175,6 +199,10 @@ impl Command {
             Command::CloseTab => Action::CloseTab,
             Command::NextTab => Action::NextTab,
             Command::PreviousTab => Action::PreviousTab,
+            Command::SplitPane => Action::SplitPane,
+            Command::ClosePane => Action::ClosePane,
+            Command::FocusPaneLeft => Action::FocusPane(false),
+            Command::FocusPaneRight => Action::FocusPane(true),
             Command::Find => Action::Find,
             Command::Copy => Action::Copy,
             Command::Paste => Action::Paste,
@@ -567,6 +595,24 @@ mod tests {
         let k = Keymap::default();
         assert_eq!(k.hint(Action::NextTab), k.combos(Command::NextTab)[0].to_string());
         assert_eq!(k.hint(Action::PreviousTab), k.combos(Command::PreviousTab)[0].to_string());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn pane_commands_have_their_default_keys() {
+        let k = Keymap::default();
+        assert_eq!(k.hint(Action::SplitPane), "Ctrl+Shift+E");
+        assert_eq!(k.hint(Action::ClosePane), "Ctrl+Shift+Q");
+        assert_eq!(k.combos(Command::FocusPaneLeft)[0].to_string(), "Ctrl+Shift+Left");
+        assert_eq!(k.combos(Command::FocusPaneRight)[0].to_string(), "Ctrl+Shift+Right");
+    }
+
+    #[test]
+    fn pane_commands_have_settings_names() {
+        assert_eq!(Command::from_name("split_pane"), Some(Command::SplitPane));
+        assert_eq!(Command::from_name("close_pane"), Some(Command::ClosePane));
+        assert_eq!(Command::from_name("focus_pane_left"), Some(Command::FocusPaneLeft));
+        assert_eq!(Command::from_name("focus_pane_right"), Some(Command::FocusPaneRight));
     }
 
     #[test]

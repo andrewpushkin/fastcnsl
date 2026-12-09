@@ -906,6 +906,23 @@ impl App {
                     log::error!("{e}");
                 }
             }
+            Action::SplitPane => {
+                if let Err(e) = st.split_pane(&self.cfg) {
+                    log::error!("{e}");
+                    st.show(e);
+                }
+            }
+            Action::ClosePane => {
+                let i = st.active;
+                let (_, r) = st.group_of(i);
+                let last = st.close_tab(i);
+                if last {
+                    el.exit();
+                } else if r.len() > 1 {
+                    st.resize_grid(&self.cfg);
+                }
+            }
+            Action::FocusPane(right) => st.focus_pane_beside(right),
             Action::CloseTab => {
                 let g = st.group_of(st.active).0;
                 if st.close_group(g) {
@@ -1242,6 +1259,13 @@ fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f
     layout::compute(&input, out);
 }
 
+/// The narrowest a pane may get: 20 columns beside its gutter and scrollbar.
+fn min_pane_px(r: &Renderer, cfg: &Config, scale: f64) -> f32 {
+    let cell = r.cell();
+    let pad = padding_px(cfg, scale as f32);
+    (20.0 * cell.width + 2.0 * pad + gutter_px(cfg, cell.width, pad) + ui::scrollbar_width(scale as f32)).ceil()
+}
+
 /// The grid of a new tab: one pane, no chat.
 fn new_tab_grid(r: &Renderer, cfg: &Config, scale: f64) -> WindowSize {
     let mut l = layout::Layout::default();
@@ -1313,6 +1337,13 @@ impl State {
     /// Opens a tab named `name` running `command` (program and
     /// arguments), or the configured shell if `command` is empty.
     fn new_tab_with(&mut self, cfg: &Config, name: Option<String>, command: Vec<String>) -> Result<(), String> {
+        self.open_pane(cfg, name, command, None, self.tabs.len(), None)
+    }
+
+    /// Starts a shell (or `command`) in `cwd` and puts its pane at index
+    /// `at` of `tabs`: in entry `group`, or in an entry of its own if None.
+    /// The new pane gets the focus.
+    fn open_pane(&mut self, cfg: &Config, name: Option<String>, command: Vec<String>, cwd: Option<std::path::PathBuf>, at: usize, group: Option<u64>) -> Result<(), String> {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let run;
@@ -1330,10 +1361,10 @@ impl State {
         });
         // New tabs have no chat open: the window's whole width.
         let grid = new_tab_grid(&self.renderer, cfg, self.window.scale_factor());
-        let session = Session::spawn(cfg, grid, listener.clone())
+        let session = Session::spawn(cfg, grid, listener.clone(), cwd)
             .map_err(|e| format!("starting {}: {e}", if cfg.shell.is_empty() { "shell" } else { &cfg.shell }))?;
         let code_theme = if self.palette.dark { &cfg.code_theme_dark } else { &cfg.code_theme_light };
-        self.tabs.push(Tab {
+        self.tabs.insert(at, Tab {
             id,
             session,
             search: Search::new(),
@@ -1357,16 +1388,65 @@ impl State {
             grid,
             chat: ChatPanel::new(),
             last_output: Instant::now(),
-            group: id,
+            group: group.unwrap_or(id),
             weight: 1.0,
             focused_at: 0,
         });
         self.relabel();
-        self.select_tab(self.tabs.len() - 1);
+        self.select_tab(at);
         if cfg.log_new_tabs {
-            self.start_log(cfg, self.tabs.len() - 1, true);
+            self.start_log(cfg, at, true);
         }
         Ok(())
+    }
+
+    /// Opens a pane to the right of the focused one, in the same tab and
+    /// folder, and gives the two half the focused one's width.
+    fn split_pane(&mut self, cfg: &Config) -> Result<(), String> {
+        let (_, r) = self.group_of(self.active);
+        let k = self.active - r.start;
+        let mut l = std::mem::take(&mut self.layout);
+        let weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
+        let chat = self.group_chat_px(cfg, r.clone());
+        let scale = self.window.scale_factor();
+        window_layout(&self.renderer, cfg, scale, chat, &weights, &mut l);
+        let fits = layout::can_split(&l, k, pane_gap(scale as f32), self.min_pane_px(cfg));
+        self.layout = l;
+        if !fits {
+            self.show("Too narrow to split".into());
+            return Ok(());
+        }
+        let cwd = self.tabs[self.active].session.cwd();
+        let group = self.tabs[self.active].group;
+        let mut weights = weights;
+        groups::split(&mut weights, k);
+        self.open_pane(cfg, None, Vec::new(), cwd, self.active + 1, Some(group))?;
+        for (tab, w) in self.tabs[r.start..r.end + 1].iter_mut().zip(weights) {
+            tab.weight = w;
+        }
+        self.resize_grid(cfg);
+        Ok(())
+    }
+
+    /// Moves the focus to the next pane on the right (or left) in this
+    /// tab; nothing at the edge.
+    fn focus_pane_beside(&mut self, right: bool) {
+        let (_, r) = self.group_of(self.active);
+        let i = if right { self.active + 1 } else { self.active.wrapping_sub(1) };
+        if r.contains(&i) {
+            self.select_tab(i);
+        }
+    }
+
+    /// The narrowest a pane may get: 20 columns and its gutter.
+    fn min_pane_px(&self, cfg: &Config) -> f32 {
+        min_pane_px(&self.renderer, cfg, self.window.scale_factor())
+    }
+
+    /// Width of the chat panel of the entry with panes `r`: the open chat
+    /// of any of them; 0 when none is open.
+    fn group_chat_px(&self, cfg: &Config, r: Range<usize>) -> f32 {
+        self.tabs[r].iter().map(|t| self.chat_px(cfg, t)).fold(0.0, f32::max)
     }
 
     /// Shows a notice at the bottom of the window for a few seconds.
@@ -1690,9 +1770,14 @@ impl State {
         let scale = self.window.scale_factor();
         let same = |a: WindowSize, b: WindowSize| (a.num_cols, a.num_lines, a.cell_width, a.cell_height) == (b.num_cols, b.num_lines, b.cell_width, b.cell_height);
         let mut changed = false;
-        for i in 0..self.tabs.len() {
-            window_layout(&self.renderer, cfg, scale, self.chat_px(cfg, &self.tabs[i]), &[1.0], &mut self.layout);
-            let size = grid_for(&self.renderer, cfg, scale, self.layout.panes[0]);
+        let mut weights = Vec::new();
+        for r in self.groups() {
+            weights.clear();
+            weights.extend(self.tabs[r.clone()].iter().map(|t| t.weight));
+            let chat = self.group_chat_px(cfg, r.clone());
+            window_layout(&self.renderer, cfg, scale, chat, &weights, &mut self.layout);
+          for i in r.clone() {
+            let size = grid_for(&self.renderer, cfg, scale, self.layout.panes[i - r.start]);
             let tab = &mut self.tabs[i];
             let g = tab.grid;
             if same(size, g) {
@@ -1710,6 +1795,7 @@ impl State {
             }
             tab.grid = size;
             changed = true;
+          }
         }
         let g = self.grid;
         let size = match self.tabs.get(self.active) {
@@ -1738,17 +1824,23 @@ impl State {
         (self.renderer.size().0 as f32 * share).round()
     }
 
-    /// Lays the window out for the active tab.
+    /// Lays the window out for the shown entry and its panes.
     fn relayout(&mut self, cfg: &Config) {
-        let chat = self.tabs.get(self.active).map_or(0.0, |t| self.chat_px(cfg, t));
+        let (chat, weights) = if self.tabs.is_empty() {
+            (0.0, vec![1.0])
+        } else {
+            let (_, r) = self.group_of(self.active);
+            (self.group_chat_px(cfg, r.clone()), self.tabs[r].iter().map(|t| t.weight).collect())
+        };
         let mut l = std::mem::take(&mut self.layout);
-        window_layout(&self.renderer, cfg, self.window.scale_factor(), chat, &[1.0], &mut l);
+        window_layout(&self.renderer, cfg, self.window.scale_factor(), chat, &weights, &mut l);
         self.layout = l;
     }
 
-    /// The active tab's pane, as last laid out.
+    /// The focused pane, as last laid out.
     fn pane(&self) -> ui::Rect {
-        self.layout.panes.first().copied().unwrap_or_default()
+        let k = if self.tabs.is_empty() { 0 } else { self.active - self.group_of(self.active).1.start };
+        self.layout.panes.get(k).or(self.layout.panes.first()).copied().unwrap_or_default()
     }
 
     /// The pointer, across from the active pane's left edge (y unchanged).
@@ -3101,6 +3193,10 @@ impl State {
             match cmd {
                 Command::NewTab => return Some(Action::NewTab),
                 Command::CloseTab => return Some(Action::CloseTab),
+                Command::SplitPane => return Some(Action::SplitPane),
+                Command::ClosePane => return Some(Action::ClosePane),
+                Command::FocusPaneLeft => return Some(Action::FocusPane(false)),
+                Command::FocusPaneRight => return Some(Action::FocusPane(true)),
                 Command::Find => return Some(Action::Find),
                 Command::Copy => return Some(Action::Copy),
                 Command::Paste => return Some(Action::Paste),

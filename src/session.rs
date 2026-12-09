@@ -15,6 +15,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::path::PathBuf;
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Notifier};
@@ -77,10 +78,13 @@ pub struct Session<L: EventListener = EventProxy> {
     pub history: history::Shared,
     budget: Budget,
     notifier: Notifier,
+    /// The shell's process id, where the platform gives one (see `cwd`).
+    pid: Option<u32>,
 }
 
 impl<L: EventListener + Clone + Send + 'static> Session<L> {
-    pub fn spawn(cfg: &Config, size: WindowSize, proxy: L) -> std::io::Result<Self> {
+    /// Starts the shell in `cwd`, or the home folder if None.
+    pub fn spawn(cfg: &Config, size: WindowSize, proxy: L, cwd: Option<PathBuf>) -> std::io::Result<Self> {
         static ENV: std::sync::Once = std::sync::Once::new();
         ENV.call_once(tty::setup_env);
 
@@ -96,7 +100,7 @@ impl<L: EventListener + Clone + Send + 'static> Session<L> {
             .then(|| tty::Shell::new(cfg.shell.clone(), cfg.shell_args.clone()));
         let options = tty::Options {
             shell,
-            working_directory: dirs::home_dir(),
+            working_directory: cwd.or_else(dirs::home_dir),
             drain_on_exit: true,
             env: [("TERM_PROGRAM".to_owned(), "fastcnsl".to_owned())].into(),
             #[cfg(target_os = "windows")]
@@ -108,15 +112,28 @@ impl<L: EventListener + Clone + Send + 'static> Session<L> {
             let event_loop = EventLoop::new(term.clone(), proxy, pty, options.drain_on_exit, false)?;
             let notifier = Notifier(event_loop.channel());
             event_loop.spawn();
-            return Ok(Self { term, history, budget, notifier });
+            return Ok(Self { term, history, budget, notifier, pid: None });
         }
 
         let pty = tty::new(&options, size, 0)?;
+        #[cfg(unix)]
+        let pid = Some(pty.child().id());
+        #[cfg(not(unix))]
+        let pid = None;
         let event_loop = EventLoop::new(term.clone(), proxy, pty, options.drain_on_exit, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
 
-        Ok(Self { term, history, budget, notifier })
+        Ok(Self { term, history, budget, notifier, pid })
+    }
+
+    /// The folder the shell is in now, where the platform lets us read it
+    /// (Linux); None elsewhere.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
     }
 
     /// Sends bytes to the shell. Pass `&'static [u8]` for fixed sequences to
@@ -210,7 +227,7 @@ mod tests {
     fn spawn(shell: &str, args: &[&str]) -> (Session<Events>, mpsc::Receiver<Event>) {
         let cfg = Config { shell: shell.into(), shell_args: args.iter().map(|s| s.to_string()).collect(), ..Config::default() };
         let (tx, rx) = mpsc::channel();
-        (Session::spawn(&cfg, size(60, 10), Events(tx)).expect("spawn shell"), rx)
+        (Session::spawn(&cfg, size(60, 10), Events(tx), None).expect("spawn shell"), rx)
     }
 
     fn screen_text<L: EventListener>(s: &Session<L>) -> String {
@@ -256,6 +273,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn the_shell_starts_in_the_given_folder_and_its_folder_can_be_read() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let cfg = Config { shell: "/bin/sh".into(), ..Config::default() };
+        let (tx, rx) = mpsc::channel();
+        let s = Session::spawn(&cfg, size(60, 10), Events(tx), Some(dir.clone())).expect("spawn shell");
+        assert_eq!(s.cwd(), Some(dir));
+        s.write(&b"cd / && echo moved\r"[..]);
+        wait_for_n(&s, &rx, "moved", 2);
+        assert_eq!(s.cwd(), Some(std::path::PathBuf::from("/")));
+    }
+
+    #[test]
     fn keystrokes_reach_the_program() {
         let (s, rx) = spawn("/bin/cat", &[]);
         s.write(&b"ping\r"[..]);
@@ -284,7 +314,7 @@ mod tests {
     fn memory_setting_applies_live() {
         let cfg = Config { shell: "/bin/sh".into(), shell_args: vec!["-c".into(), "seq 1 30000; sleep 2".into()], memory_per_tab_mb: 64, ..Config::default() };
         let (tx, rx) = mpsc::channel();
-        let mut s = Session::spawn(&cfg, size(60, 10), Events(tx)).expect("spawn shell");
+        let mut s = Session::spawn(&cfg, size(60, 10), Events(tx), None).expect("spawn shell");
         wait_for(&s, &rx, "30000");
         {
             let mut term = s.term.lock();

@@ -19,6 +19,12 @@ pub enum Action {
     CloseTab,
     NextTab,
     PreviousTab,
+    /// A new pane to the right of the focused one, in the same tab.
+    SplitPane,
+    /// Closes the focused pane (the tab too when it was its only pane).
+    ClosePane,
+    /// Focuses the pane on the right (true) or left (false) of this one.
+    FocusPane(bool),
     Find,
     Copy,
     Paste,
@@ -337,6 +343,8 @@ impl Menu {
         let items = vec![
             MenuItem::new("New tab", Action::NewTab),
             MenuItem::new("Close tab", Action::CloseTab).enabled(tabs > 0),
+            MenuItem::new("Split pane", Action::SplitPane),
+            MenuItem::new("Close pane", Action::ClosePane).enabled(tabs > 0),
             MenuItem::separator(),
             MenuItem::new("Find…", Action::Find),
             MenuItem::new("Copy", Action::Copy).enabled(has_selection),
@@ -361,6 +369,9 @@ impl Menu {
             MenuItem::new("Find…", Action::Find),
             MenuItem::new("Fix last command with AI", Action::AiFix(None)),
             MenuItem::new("Chat with AI", Action::AiChat),
+            MenuItem::separator(),
+            MenuItem::new("Split pane", Action::SplitPane),
+            MenuItem::new("Close pane", Action::ClosePane),
             MenuItem::separator(),
             MenuItem::new(toggle, Action::ToggleBookmark(line)).enabled(bookmarks.target.is_some()),
             MenuItem::new("Previous bookmark", Action::PreviousBookmark).enabled(bookmarks.any),
@@ -1516,6 +1527,14 @@ mod tests {
     }
 
     #[test]
+    fn main_menu_offers_split_and_close_pane() {
+        let menu = Menu::main(1000.0, 30.0, false, 1, &Keymap::default());
+        let actions: Vec<_> = menu.items.iter().filter_map(|i| i.action).collect();
+        assert!(actions.contains(&Action::SplitPane));
+        assert!(actions.contains(&Action::ClosePane));
+    }
+
+    #[test]
     fn menu_stays_inside_window_and_hits_items() {
         let menu = Menu::main(1000.0, 30.0, false, 1, &Keymap::default());
         let l = menu.layout(&m());
@@ -1523,7 +1542,7 @@ mod tests {
         let first = l.rows[0];
         assert_eq!(menu.hit(&l, first.x + 2.0, first.y + 2.0), Some(0));
         // "Copy" is disabled without a selection.
-        let copy = l.rows[4];
+        let copy = l.rows[6];
         assert_eq!(menu.hit(&l, copy.x + 2.0, copy.y + 2.0), None);
     }
 
@@ -1712,7 +1731,7 @@ mod tests {
     fn panels_move_by_their_header_and_stay_in_the_window() {
         let st = OptionsState { page: OptionsPage::General, theme: ThemeMode::Dark, font_size: 11.0, font_family: "X".into(), code_highlight: true, gpu: GpuBackend::Auto, gpu_pending: false, keys: Keymap::default(), capturing: None, ..OptionsState::default() };
         // Tall enough for the panel to have room to move in.
-        let m = || Metrics { height: 900.0, ..m() };
+        let m = || Metrics { height: 1000.0, ..m() };
         let centred = options_panel(&m(), &st, (0.0, 0.0));
         let h = centred.header;
         assert!(h.w == centred.rect.w && h.y == centred.rect.y && h.h > 0.0, "header across the top");
