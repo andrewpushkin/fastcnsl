@@ -14,6 +14,7 @@ mod detect;
 mod highlight;
 mod history;
 mod input;
+mod layout;
 mod lines;
 mod logging;
 mod open;

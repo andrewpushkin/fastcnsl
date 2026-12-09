@@ -79,6 +79,15 @@ impl DisplayBackend {
     }
 }
 
+/// Where the tabs are: along the top, or in a list down the left side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TabPosition {
+    #[default]
+    Top,
+    Left,
+}
+
 /// Where the window buttons (minimize, maximize, close) go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
