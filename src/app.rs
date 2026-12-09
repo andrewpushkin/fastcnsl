@@ -35,6 +35,7 @@ use crate::lines::{self, LineIndex};
 use crate::logging::{self, TabLog, Upto};
 use crate::remote;
 use crate::render::Renderer;
+use crate::render::glyphs::{CellMetrics, Face};
 use crate::search::{Across, Search};
 use crate::shortcuts::{Combo, Command, Keymap};
 use crate::session::{EventProxy, Session, UserEvent};
@@ -215,6 +216,9 @@ struct Tab {
     /// When this pane last had the focus (`State::next_focus`), so a tab
     /// comes back to the pane that was focused in it.
     focused_at: u64,
+    /// The font size in points; Ctrl+= and Ctrl+- change it for the panes
+    /// of one tab.
+    font_pt: f32,
 }
 
 impl Tab {
@@ -776,7 +780,7 @@ impl App {
         theme::spawn_os_theme_watcher(self.proxy.clone(), Some(os_dark));
         let palette = Palette::for_mode(cfg.theme, os_dark);
 
-        let grid = new_tab_grid(&renderer, cfg, scale);
+        let grid = new_tab_grid(&renderer, renderer.cell(), cfg, scale);
         let mut st = State {
             window,
             renderer,
@@ -860,7 +864,13 @@ impl App {
         let Some(st) = self.state.as_mut() else { return };
         log::info!("settings applied");
         if old.font_family != cfg.font_family || old.font_size != cfg.font_size || old.line_height != cfg.line_height {
-            st.font_pt = cfg.font_size;
+            // A new size in Options undoes every tab's zoom.
+            if old.font_size != cfg.font_size {
+                for tab in &mut st.tabs {
+                    tab.font_pt = cfg.font_size;
+                }
+                st.font_pt = cfg.font_size;
+            }
             st.reload_font(cfg);
         }
         if old.keys != cfg.keys {
@@ -1278,9 +1288,8 @@ fn grid_dims(area: ui::Rect, pad: f32, gutter: f32, scrollbar: f32, cell: (f32, 
     (cols, lines as u16)
 }
 
-/// The grid that fits a pane.
-fn grid_for(r: &Renderer, cfg: &Config, scale: f64, area: ui::Rect) -> WindowSize {
-    let cell = r.cell();
+/// The grid that fits a pane, in a font whose cell is `cell`.
+fn grid_for(cell: CellMetrics, cfg: &Config, scale: f64, area: ui::Rect) -> WindowSize {
     let pad = padding_px(cfg, scale as f32);
     let sb = ui::scrollbar_width(scale as f32);
     let (cols, lines) = grid_dims(area, pad, gutter_px(cfg, cell.width, pad), sb, (cell.width, cell.height));
@@ -1301,9 +1310,9 @@ fn tab_list_px(scale: f32) -> f32 {
 /// panel is `chat` px wide.
 fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f32], out: &mut layout::Layout) {
     let (w, h) = r.size();
-    let cell = r.cell();
     let s = scale as f32;
-    let bar = chrome::tab_bar_height(&Metrics { width: w as f32, height: h as f32, scale: s, cw: cell.width, ch: cell.height });
+    let bar_cell = r.glyphs.metrics(Face::Bar);
+    let bar = chrome::tab_bar_height(&Metrics { width: w as f32, height: h as f32, scale: s, cw: bar_cell.width, ch: bar_cell.height });
     let input = layout::Input {
         width: w as f32,
         height: h as f32,
@@ -1330,11 +1339,11 @@ fn min_pane_px(r: &Renderer, cfg: &Config, scale: f64) -> f32 {
     (20.0 * cell.width + 2.0 * pad + gutter_px(cfg, cell.width, pad) + ui::scrollbar_width(scale as f32)).ceil()
 }
 
-/// The grid of a new tab: one pane, no chat.
-fn new_tab_grid(r: &Renderer, cfg: &Config, scale: f64) -> WindowSize {
+/// The grid of a new tab in a font whose cell is `cell`: one pane, no chat.
+fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64) -> WindowSize {
     let mut l = layout::Layout::default();
     window_layout(r, cfg, scale, 0.0, &[1.0], &mut l);
-    grid_for(r, cfg, scale, l.panes[0])
+    grid_for(cell, cfg, scale, l.panes[0])
 }
 
 impl State {
@@ -1352,9 +1361,11 @@ impl State {
         }
     }
 
+    /// The window and the bar's font (see `Face::Bar`): the tab bar, menus
+    /// and notices are laid out in it.
     fn metrics(&self) -> Metrics {
         let (w, h) = self.renderer.size();
-        let cell = self.renderer.cell();
+        let cell = self.renderer.glyphs.metrics(Face::Bar);
         Metrics { width: w as f32, height: h as f32, scale: self.scale(), cw: cell.width, ch: cell.height }
     }
 
@@ -1424,7 +1435,12 @@ impl State {
             let _ = proxy.send_event(UserEvent::History(id));
         });
         // New tabs have no chat open: the window's whole width.
-        let grid = new_tab_grid(&self.renderer, cfg, self.window.scale_factor());
+        let font_pt = match group {
+            Some(_) => self.tabs[self.active].font_pt,
+            None => cfg.font_size,
+        };
+        let cell = self.cell_for(font_pt);
+        let grid = new_tab_grid(&self.renderer, cell, cfg, self.window.scale_factor());
         let session = Session::spawn(cfg, grid, listener.clone(), cwd)
             .map_err(|e| format!("starting {}: {e}", if cfg.shell.is_empty() { "shell" } else { &cfg.shell }))?;
         let code_theme = if self.palette.dark { &cfg.code_theme_dark } else { &cfg.code_theme_light };
@@ -1455,6 +1471,7 @@ impl State {
             group: group.unwrap_or(id),
             weight: 1.0,
             focused_at: 0,
+            font_pt,
         });
         self.relabel();
         self.select_tab(at);
@@ -1500,6 +1517,12 @@ impl State {
         if r.contains(&i) {
             self.select_tab(i);
         }
+    }
+
+    /// The terminal font's cell at `font_pt` points.
+    fn cell_for(&mut self, font_pt: f32) -> CellMetrics {
+        let px = font_px(font_pt, self.window.scale_factor());
+        self.renderer.glyphs.terminal_metrics_at(px)
     }
 
     /// The narrowest a pane may get: 20 columns and its gutter.
@@ -1813,6 +1836,12 @@ impl State {
     /// Gives pane `i` the focus, showing its entry.
     fn select_tab(&mut self, i: usize) {
         self.active = i.min(self.tabs.len() - 1);
+        // Each tab has its own font size: draw in this one's.
+        let pt = self.tabs[self.active].font_pt;
+        if pt != self.font_pt {
+            self.font_pt = pt;
+            self.renderer.glyphs.set_font_px(font_px(pt, self.window.scale_factor()));
+        }
         self.next_focus += 1;
         self.tabs[self.active].focused_at = self.next_focus;
         self.reveal_active_tab();
@@ -1851,8 +1880,9 @@ impl State {
             weights.extend(self.tabs[r.clone()].iter().map(|t| t.weight));
             let chat = self.group_chat_px(cfg, r.clone());
             window_layout(&self.renderer, cfg, scale, chat, &weights, &mut self.layout);
+            let cell = self.cell_for(self.tabs[r.start].font_pt);
           for i in r.clone() {
-            let size = grid_for(&self.renderer, cfg, scale, self.layout.panes[i - r.start]);
+            let size = grid_for(cell, cfg, scale, self.layout.panes[i - r.start]);
             let tab = &mut self.tabs[i];
             let g = tab.grid;
             if same(size, g) {
@@ -1875,7 +1905,7 @@ impl State {
         let g = self.grid;
         let size = match self.tabs.get(self.active) {
             Some(tab) => tab.grid,
-            None => new_tab_grid(&self.renderer, cfg, scale),
+            None => new_tab_grid(&self.renderer, self.renderer.cell(), cfg, scale),
         };
         self.relayout(cfg);
         if changed {
@@ -1976,6 +2006,7 @@ impl State {
         let px = font_px(self.font_pt, self.window.scale_factor());
         let hinted = crate::render::glyphs::hinted(self.window.scale_factor());
         self.renderer.glyphs.set_font(&cfg.font_family, px, cfg.line_height, hinted);
+        self.renderer.glyphs.set_bar_font(&cfg.font_family, font_px(cfg.font_size, self.window.scale_factor()), cfg.line_height);
         self.renderer.glyphs.set_ui_font(ui_font_px(self.window.scale_factor()));
         self.resize_grid(cfg);
     }
@@ -3285,7 +3316,12 @@ impl State {
                 _ => None,
             };
             if let Some(size) = zoom {
-                // Temporary zoom, like a browser; Options changes the saved size.
+                // Temporary zoom of this tab, like a browser; Options changes
+                // the saved size.
+                let (_, r) = self.group_of(self.active);
+                for tab in &mut self.tabs[r] {
+                    tab.font_pt = size;
+                }
                 self.font_pt = size;
                 self.reload_font(cfg);
                 self.window.request_redraw();
@@ -3558,7 +3594,8 @@ impl State {
         let geo = ui::scroll_geometry(pane.w, top, m.height, scale, hist, screen, scrolled);
 
         let over_bar = geo.as_ref().is_some_and(|g| g.track.contains(lx, y));
-        let sg = ui::search_geometry(pane.w, top, scale, m.cw, m.ch, tab.search.boxes.len(), tab.search.picker);
+        let cell = self.renderer.cell();
+        let sg = ui::search_geometry(pane.w, top, scale, cell.width, cell.height, tab.search.boxes.len(), tab.search.picker);
         let over_search = tab.search.open && sg.contains(lx, y);
         let search_button = match sg.hit(lx, y).filter(|_| tab.search.open) {
             None | Some(SearchHit::Bar(_)) => Hover::None,
@@ -3777,7 +3814,8 @@ impl State {
             let tab = &mut self.tabs[self.active];
             if tab.search.open {
                 let s = &mut tab.search;
-                let g = ui::search_geometry(pane.w, top, scale, m.cw, m.ch, s.boxes.len(), s.picker);
+                let cell = self.renderer.cell();
+                let g = ui::search_geometry(pane.w, top, scale, cell.width, cell.height, s.boxes.len(), s.picker);
                 if let Some(hit) = g.hit(lx, y) {
                     match hit {
                         SearchHit::Close(i) => s.remove_box(i),

@@ -181,18 +181,19 @@ pub fn draw_terminal<T: EventListener>(p: &mut Painter<'_>, term: &Term<T>, v: &
 /// panel, the tab bar, panels, menus and notices. Of `v`, only the
 /// palette and scale are used.
 pub fn draw_chrome(p: &mut Painter<'_>, v: &View<'_>, c: &ChromeView<'_>) {
-    let m = Metrics { width: p.width, height: p.height, scale: v.scale, cw: p.cell.width, ch: p.cell.height };
     if let Some(chat) = c.chat {
         draw_chat(p, v.palette, v.scale, chat, c.hover, c.chat_focused);
-        p.set_face(Face::Terminal);
     }
+    // The bar's font keeps its size while a tab's font is zoomed.
+    p.set_face(Face::Bar);
+    let m = Metrics { width: p.width, height: p.height, scale: v.scale, cw: p.cell.width, ch: p.cell.height };
     draw_tab_bar(p, v.palette, &m, c);
     if let Some(panel) = c.panel {
         // In the panels' font, as app.rs laid them out.
         p.set_face(Face::Ui);
         let pm = Metrics { cw: p.cell.width, ch: p.cell.height, ..m };
         draw_panel(p, v.palette, &pm, panel, c.hover);
-        p.set_face(Face::Terminal);
+        p.set_face(Face::Bar);
     }
     if let Some(menu) = c.menu {
         draw_menu(p, v.palette, &m, menu);
@@ -203,6 +204,7 @@ pub fn draw_chrome(p: &mut Painter<'_>, v: &View<'_>, c: &ChromeView<'_>) {
     if let Some(text) = c.toast {
         draw_notice(p, v.palette, &m, text, true);
     }
+    p.set_face(Face::Terminal);
 }
 
 /// A notice at the bottom of the window, centred or in the right-hand

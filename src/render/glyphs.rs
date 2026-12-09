@@ -121,6 +121,10 @@ pub enum Face {
     /// monospace font at a size set by the window scale only, so the
     /// panels keep their size while the terminal font changes.
     Ui,
+    /// The tab bar's, menus' and notices' font: the terminal's family at
+    /// the size the settings give, so they keep their size while a tab's
+    /// font is zoomed.
+    Bar,
 }
 
 /// One font of the cache: its size, cell, and the glyphs of it in the atlas.
@@ -206,8 +210,8 @@ const UI_LINE_HEIGHT: f32 = 1.2;
 pub struct GlyphCache {
     font_system: FontSystem,
     swash: SwashCache,
-    /// The terminal's font and the panels' (see `Face`).
-    faces: [FaceState; 2],
+    /// The terminal's font, the panels' and the bar's (see `Face`).
+    faces: [FaceState; 3],
     alloc: BucketedAtlasAllocator,
     /// RGBA staging for one glyph, reused to avoid per-glyph allocations.
     upload: Vec<u8>,
@@ -241,11 +245,12 @@ impl GlyphCache {
         let (mut font_system, font_wait) = take_font_system();
         let terminal = FaceState::new(&mut font_system, family, font_px, line_height);
         let ui = FaceState::new(&mut font_system, crate::config::default_font(), font_px, UI_LINE_HEIGHT);
+        let bar = FaceState::new(&mut font_system, family, font_px, line_height);
         let texture = atlas_texture(device, ATLAS_START);
         Self {
             font_system,
             swash: SwashCache::new(),
-            faces: [terminal, ui],
+            faces: [terminal, ui, bar],
             alloc: BucketedAtlasAllocator::new(size2(ATLAS_START as i32, ATLAS_START as i32)),
             upload: Vec::new(),
             device: device.clone(),
@@ -283,6 +288,42 @@ impl GlyphCache {
         self.faces[Face::Terminal as usize].set(&mut self.font_system, family, font_px, line_height);
         self.hinted = hinted;
         self.clear();
+    }
+
+    /// Sets the terminal font's size, keeping its family and line height;
+    /// clears the atlas if it changes.
+    pub fn set_font_px(&mut self, font_px: f32) {
+        let f = &self.faces[Face::Terminal as usize];
+        if f.font_px == font_px {
+            return;
+        }
+        let (family, line_height) = (f.family.clone(), f.line_height);
+        self.faces[Face::Terminal as usize].set(&mut self.font_system, &family, font_px, line_height);
+        self.clear();
+    }
+
+    /// Sets the bar's font (see `Face::Bar`); clears the atlas if it changes.
+    pub fn set_bar_font(&mut self, family: &str, font_px: f32, line_height: f32) {
+        let resolved = resolve_family(&mut self.font_system, family);
+        let bar = &self.faces[Face::Bar as usize];
+        if bar.font_px != font_px || bar.line_height != line_height || bar.family != resolved {
+            self.faces[Face::Bar as usize].set(&mut self.font_system, family, font_px, line_height);
+            self.clear();
+        }
+    }
+
+    /// The terminal font's cell at `font_px`, leaving the size in use alone
+    /// (for the grids of tabs zoomed to another size).
+    pub fn terminal_metrics_at(&mut self, font_px: f32) -> CellMetrics {
+        let f = &mut self.faces[Face::Terminal as usize];
+        if f.font_px == font_px {
+            return f.metrics;
+        }
+        let (family, used, line_height) = (f.family.clone(), f.font_px, f.line_height);
+        f.set(&mut self.font_system, &family, font_px, line_height);
+        let m = f.metrics;
+        f.set(&mut self.font_system, &family, used, line_height);
+        m
     }
 
     /// Sets the size of the panels' font (it changes with the window
@@ -535,6 +576,26 @@ mod tests {
             assert!(f.other.is_empty());
             assert!(f.ascii.iter().all(|s| matches!(s, Slot::Unloaded)));
         }
+    }
+
+    #[test]
+    fn the_bar_font_keeps_its_size_when_the_terminal_font_is_zoomed() {
+        let Some((mut g, _)) = cache() else { return };
+        g.set_bar_font("DejaVu Sans Mono", 16.0, 1.2);
+        let bar = g.metrics(Face::Bar);
+        g.set_font("DejaVu Sans Mono", 32.0, 1.2, true);
+        assert_eq!(g.metrics(Face::Bar), bar);
+        assert!(g.metrics(Face::Terminal).height > bar.height);
+    }
+
+    #[test]
+    fn a_size_is_measured_without_switching_to_it() {
+        let Some((mut g, _)) = cache() else { return };
+        let now = g.metrics(Face::Terminal);
+        let big = g.terminal_metrics_at(32.0);
+        assert!(big.width > now.width && big.height > now.height);
+        assert_eq!(g.metrics(Face::Terminal), now, "the font in use is untouched");
+        assert_eq!(g.terminal_metrics_at(16.0), now, "16 px is the size in use");
     }
 
     #[test]
