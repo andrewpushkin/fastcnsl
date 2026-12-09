@@ -76,6 +76,8 @@ pub enum Hover {
     Minimize,
     Maximize,
     CloseWindow,
+    /// The divider right of pane (tab index) `i`.
+    Divider(usize),
 }
 
 pub struct ChromeView<'a> {
@@ -1119,6 +1121,18 @@ mod tests {
         // Grid starts below the tab bar.
         let first = c.layer(Layer::Text).iter().map(|i| i.pos[1]).fold(f32::MAX, f32::min);
         assert!(first >= 30.0);
+    }
+
+    #[test]
+    fn an_unfocused_pane_draws_a_hollow_cursor() {
+        let Some(mut c) = Canvas::new() else { return };
+        let t = term("ab");
+        let f = Fixture::new();
+        let v = View { focused: false, ..f.view() };
+        c.paint(400.0, 300.0, |p| draw(p, &t, &v, &chrome(vec![])));
+        let cursor = f.palette.cursor.rgba(1.0);
+        assert_eq!(c.layer(Layer::Background).iter().filter(|i| i.color == cursor).count(), 0, "no block");
+        assert_eq!(c.layer(Layer::Text).iter().filter(|i| i.color == cursor && i.kind == 0).count(), 4, "four sides of a box");
     }
 
     #[test]

@@ -159,6 +159,10 @@ impl ai::context::TerminalText for TabText<'_> {
     }
 }
 
+/// What `Tab::prepare_frame` found: whether the pane is animating, the
+/// jump highlight (rows and alpha) and the scroll metrics.
+type PaneFrame = (bool, Option<(Range<usize>, f32)>, (usize, usize));
+
 /// One shell with its own scrollback, search and code highlighting.
 struct Tab {
     id: u64,
@@ -364,6 +368,61 @@ impl Tab {
         (at, ran)
     }
 
+    /// Brings the pane up to date for a frame: a bookmark jump's glide,
+    /// the window onto older lines, the gutter, code colours and search
+    /// matches. Returns whether it is animating, the jump highlight
+    /// (rows and alpha) and the scroll metrics.
+    fn prepare_frame(&mut self, live: &mut Term<EventProxy>, cfg: &Config) -> PaneFrame {
+        let mut flash = None;
+        let mut animating = self.glide_step(live);
+        let budget = self.session.budget();
+        self.scroller.sync(live, &self.session.history, &budget);
+        self.sync_lines();
+        let scroll = self.scroller.metrics(live, &self.session.history);
+        if !live.mode().contains(TermMode::ALT_SCREEN) {
+            let first = crate::history::lock(&self.session.history).first_line();
+            self.lines.forget_before(first);
+            self.lines.prune_past_cursor(live.grid());
+            self.code.update(live.grid());
+            let term = self.scroller.shown(live);
+            self.lines.numbers(term.grid(), cfg.line_numbers, &mut self.numbers);
+            self.lines.bookmarked_rows(term.grid(), &mut self.bookmarked);
+            self.flash = self.flash.filter(|(_, at)| at.elapsed() < FLASH_FOR);
+            flash = self.flash.and_then(|(line, at)| {
+                let rows = self.lines.rows_of(term.grid(), line)?;
+                Some((rows, flash_alpha(at.elapsed())))
+            });
+            animating |= self.flash.is_some();
+        } else {
+            // Full-screen programs (vim, less) number their own lines.
+            self.numbers.clear();
+            self.bookmarked.clear();
+        }
+        if self.search.open {
+            if self.scroller.changes() != self.search_view {
+                self.search.forget_current();
+                self.search_view = self.scroller.changes();
+            }
+            self.search.refresh(self.scroller.shown(live), live);
+            let mut a = Across {
+                live,
+                scroller: &mut self.scroller,
+                history: &self.session.history,
+                budget,
+                searcher: &mut self.searcher,
+            };
+            self.search.count_history(&mut a);
+        }
+        // Code in a window onto older lines: colour what is in view.
+        if let Some(w) = self.scroller.window.as_mut() {
+            let grid = w.term.grid();
+            let top = grid.history_size() - grid.display_offset();
+            let screen = grid.screen_lines();
+            w.colour(top.saturating_sub(screen)..top + 2 * screen, &self.code);
+        }
+        (animating, flash, scroll)
+    }
+
     fn sync_lines(&mut self) {
         if self.scroller.changes() != self.shown_changes {
             self.shown_changes = self.scroller.changes();
@@ -444,6 +503,8 @@ struct State {
     next_tab_id: u64,
     /// Counts focus changes, for `Tab::focused_at`.
     next_focus: u64,
+    /// The divider being dragged: the index of the pane on its left.
+    divider_drag: Option<usize>,
     overlay: Overlay,
     hover: Hover,
     palette: Palette,
@@ -724,6 +785,7 @@ impl App {
             active: 0,
             next_tab_id: 1,
             next_focus: 0,
+            divider_drag: None,
             overlay: Overlay::None,
             hover: Hover::None,
             palette,
@@ -914,12 +976,8 @@ impl App {
             }
             Action::ClosePane => {
                 let i = st.active;
-                let (_, r) = st.group_of(i);
-                let last = st.close_tab(i);
-                if last {
+                if st.close_tab(&self.cfg, i) {
                     el.exit();
-                } else if r.len() > 1 {
-                    st.resize_grid(&self.cfg);
                 }
             }
             Action::FocusPane(right) => st.focus_pane_beside(right),
@@ -1257,6 +1315,12 @@ fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f
         gap: pane_gap(s),
     };
     layout::compute(&input, out);
+}
+
+/// A window point as seen from `pane`: across from its left edge; y stays
+/// the window's (a pane spans the window's height below the bar).
+fn pane_local(pane: ui::Rect, x: f32, y: f32) -> (f32, f32) {
+    (x - pane.x, y)
 }
 
 /// The narrowest a pane may get: 20 columns beside its gutter and scrollbar.
@@ -1686,8 +1750,19 @@ impl State {
 
     /// Closes pane `i`. The pane to its left takes its width (the one to
     /// its right when it was the leftmost) and becomes the entry's focused
-    /// pane. Returns true when it was the last pane of the last entry.
-    fn close_tab(&mut self, i: usize) -> bool {
+    /// pane; the shells of the panes left are resized. Returns true when it
+    /// was the last pane of the last entry.
+    fn close_tab(&mut self, cfg: &Config, i: usize) -> bool {
+        let others = i < self.tabs.len() && self.group_of(i).1.len() > 1;
+        let last = self.remove_pane(i);
+        if others {
+            self.resize_grid(cfg);
+        }
+        last
+    }
+
+    /// Takes pane `i` away (see `close_tab`) without resizing the rest.
+    fn remove_pane(&mut self, i: usize) -> bool {
         if i >= self.tabs.len() {
             return false;
         }
@@ -1728,7 +1803,7 @@ impl State {
     fn close_group(&mut self, g: usize) -> bool {
         let Some(r) = self.groups().get(g).cloned() else { return false };
         for i in r.rev() {
-            if self.close_tab(i) {
+            if self.remove_pane(i) {
                 return true;
             }
         }
@@ -1819,8 +1894,8 @@ impl State {
         if !tab.chat.open {
             return 0.0;
         }
-        let active = self.tabs.get(self.active).is_some_and(|t| t.id == tab.id);
-        let share = self.chat_drag.filter(|_| active).unwrap_or(cfg.ai.panel_width);
+        let shown = !self.tabs.is_empty() && self.tabs[self.group_of(self.active).1].iter().any(|t| t.id == tab.id);
+        let share = self.chat_drag.filter(|_| shown).unwrap_or(cfg.ai.panel_width);
         (self.renderer.size().0 as f32 * share).round()
     }
 
@@ -1845,7 +1920,42 @@ impl State {
 
     /// The pointer, across from the active pane's left edge (y unchanged).
     fn local_mouse(&self) -> (f32, f32) {
-        (self.mouse.0 - self.pane().x, self.mouse.1)
+        pane_local(self.pane(), self.mouse.0, self.mouse.1)
+    }
+
+    /// The pane (tab index) of the shown entry under window point (x, y).
+    fn pane_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (_, r) = self.group_of(self.active);
+        self.layout.panes.iter().position(|p| p.contains(x, y)).map(|k| r.start + k).filter(|i| r.contains(i))
+    }
+
+    /// The divider under window point (x, y): the pane (tab index) on its left.
+    fn divider_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (_, r) = self.group_of(self.active);
+        self.layout.dividers.iter().position(|d| d.contains(x, y)).map(|k| r.start + k).filter(|&i| i + 1 < r.end)
+    }
+
+    /// Moves the divider right of pane `i` to window x `x`, resizing both
+    /// panes' shells.
+    fn drag_divider(&mut self, cfg: &Config, i: usize, x: f32) {
+        let (_, r) = self.group_of(self.active);
+        let mut weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
+        layout::drag(&mut weights, i - r.start, x, &self.layout, self.min_pane_px(cfg));
+        for (tab, w) in self.tabs[r].iter_mut().zip(weights) {
+            tab.weight = w;
+        }
+        self.resize_grid(cfg);
+        self.window.request_redraw();
+    }
+
+    /// The pane of the shown entry whose chat is open (the focused pane
+    /// first): an entry shows one chat.
+    fn chat_pane(&self) -> Option<usize> {
+        let (_, r) = self.group_of(self.active);
+        if self.tabs.get(self.active).is_some_and(|t| t.chat.open) {
+            return Some(self.active);
+        }
+        r.into_iter().find(|&i| self.tabs[i].chat.open)
     }
 
     /// Background tab `i` printed something: puts a bell on it.
@@ -1979,86 +2089,67 @@ impl State {
         let focused: Vec<usize> = groups.iter().map(|r| self.group_focus_in(r.clone())).collect();
         let window_title = self.tab().shell_title.clone().unwrap_or_else(|| self.tab().label.clone());
         let chat_focused = self.tab().chat.focused && self.focused && matches!(self.overlay, Overlay::None);
-        // Lock through a cloned handle so the guard doesn't borrow `self.tabs`
-        // (the tab bar needs every tab's title while the active tab updates).
-        let shared = self.tabs[self.active].session.term.clone();
+        // Lock through cloned handles so the guards don't borrow `self.tabs`
+        // (the tab bar needs every tab's title while the panes update).
+        let (_, shown_range) = self.group_of(self.active);
+        let shared: Vec<_> = shown_range.clone().map(|i| self.tabs[i].session.term.clone()).collect();
         let t0 = Instant::now();
         {
-            let mut live = shared.lock();
-            let tab = &mut self.tabs[self.active];
-            let mut flash = None;
-            animating |= tab.glide_step(&mut live);
-            let budget = tab.session.budget();
-            tab.scroller.sync(&mut live, &tab.session.history, &budget);
-            tab.sync_lines();
-            let scroll = tab.scroller.metrics(&live, &tab.session.history);
-            if !live.mode().contains(TermMode::ALT_SCREEN) {
-                let first = crate::history::lock(&tab.session.history).first_line();
-                tab.lines.forget_before(first);
-                tab.lines.prune_past_cursor(live.grid());
-                tab.code.update(live.grid());
-                let term = tab.scroller.shown(&live);
-                tab.lines.numbers(term.grid(), cfg.line_numbers, &mut tab.numbers);
-                tab.lines.bookmarked_rows(term.grid(), &mut tab.bookmarked);
-                tab.flash = tab.flash.filter(|(_, at)| at.elapsed() < FLASH_FOR);
-                flash = tab.flash.and_then(|(line, at)| {
-                    let rows = tab.lines.rows_of(term.grid(), line)?;
-                    Some((rows, flash_alpha(at.elapsed())))
-                });
-                animating |= tab.flash.is_some();
-            } else {
-                // Full-screen programs (vim, less) number their own lines.
-                tab.numbers.clear();
-                tab.bookmarked.clear();
+            let mut lives: Vec<_> = shared.iter().map(|t| t.lock()).collect();
+            let mut frames = Vec::with_capacity(lives.len());
+            for (live, i) in lives.iter_mut().zip(shown_range.clone()) {
+                let (anim, flash, scroll) = self.tabs[i].prepare_frame(live, cfg);
+                animating |= anim;
+                frames.push((flash, scroll));
             }
-            if tab.search.open {
-                if tab.scroller.changes() != tab.search_view {
-                    tab.search.forget_current();
-                    tab.search_view = tab.scroller.changes();
-                }
-                tab.search.refresh(tab.scroller.shown(&live), &live);
-                let mut a = Across {
-                    live: &mut live,
-                    scroller: &mut tab.scroller,
-                    history: &tab.session.history,
-                    budget,
-                    searcher: &mut tab.searcher,
-                };
-                tab.search.count_history(&mut a);
-            }
-            // Code in a window onto older lines: colour what is in view.
-            if let Some(w) = tab.scroller.window.as_mut() {
-                let grid = w.term.grid();
-                let top = grid.history_size() - grid.display_offset();
-                let screen = grid.screen_lines();
-                w.colour(top.saturating_sub(screen)..top + 2 * screen, &tab.code);
-            }
-            let tab = &self.tabs[self.active];
-            let term = tab.scroller.shown(&live);
-            let code: &dyn highlight::CodeRows = match &tab.scroller.window {
-                Some(w) => w,
-                None => &tab.code,
-            };
-            let v = View {
-                palette: &self.palette,
-                search: &tab.search,
-                code,
-                focused: self.focused && matches!(self.overlay, Overlay::None) && !(tab.chat.open && tab.chat.focused),
-                bold_is_bright: cfg.bold_is_bright,
-                scale,
-                padding: padding_px(cfg, scale),
-                top,
-                scrollbar_alpha: self.scrollbar.fade.value,
-                search_alpha: self.search_fade.value,
-                min_contrast: cfg.minimum_contrast,
-                gutter: gutter_px(cfg, self.renderer.cell().width, padding_px(cfg, scale)),
-                line_numbers: &tab.numbers,
-                line_number_mode: cfg.line_numbers,
-                bookmarks: &tab.bookmarked,
-                flash,
-                scroll: Some(scroll),
-                width: None,
-            };
+            let window_focused = self.focused && matches!(self.overlay, Overlay::None);
+            let padding = padding_px(cfg, scale);
+            let gutter = gutter_px(cfg, self.renderer.cell().width, padding);
+            let panes: Vec<_> = lives
+                .iter()
+                .zip(shown_range.clone())
+                .zip(frames)
+                .map(|((live, i), (flash, scroll))| {
+                    let tab = &self.tabs[i];
+                    let code: &dyn highlight::CodeRows = match &tab.scroller.window {
+                        Some(w) => w,
+                        None => &tab.code,
+                    };
+                    let v = View {
+                        palette: &self.palette,
+                        search: &tab.search,
+                        code,
+                        focused: i == self.active && window_focused && !(tab.chat.open && tab.chat.focused),
+                        bold_is_bright: cfg.bold_is_bright,
+                        scale,
+                        padding,
+                        top,
+                        scrollbar_alpha: if i == self.active { self.scrollbar.fade.value } else { idle },
+                        search_alpha: if i == self.active { self.search_fade.value } else { idle },
+                        min_contrast: cfg.minimum_contrast,
+                        gutter,
+                        line_numbers: &tab.numbers,
+                        line_number_mode: cfg.line_numbers,
+                        bookmarks: &tab.bookmarked,
+                        flash,
+                        scroll: Some(scroll),
+                        width: None,
+                    };
+                    let rect = self.layout.panes.get(i - shown_range.start).copied().unwrap_or(pane);
+                    let hover = if i == self.active { self.hover } else { Hover::None };
+                    (rect, tab.scroller.shown(live), v, hover)
+                })
+                .collect();
+            let dividers: Vec<_> = self
+                .layout
+                .dividers
+                .iter()
+                .enumerate()
+                .map(|(k, d)| {
+                    let hot = self.hover == Hover::Divider(shown_range.start + k) || self.divider_drag == Some(shown_range.start + k);
+                    (*d, self.palette.ui_dim.rgba(if hot { 0.9 } else { 0.35 }))
+                })
+                .collect();
             let c = ChromeView {
                 caption: self.caption(),
                 position: self.tab_position,
@@ -2082,14 +2173,23 @@ impl State {
                 chat: chat.as_ref(),
                 chat_focused,
             };
-            let hover = self.hover;
+            let line = scale.round().max(1.0);
+            let active_k = self.active - shown_range.start;
             self.renderer.build(|p| {
-                // The terminal in its pane: from the pane's left edge, the
+                // Each terminal in its pane: from the pane's left edge, the
                 // window's full height (`View::top` keeps it below the bar).
-                p.set_area(pane.x, 0.0, pane.w, p.height);
-                view::draw_terminal(p, term, &v, hover);
+                for (rect, term, v, hover) in &panes {
+                    p.set_area(rect.x, 0.0, rect.w, p.height);
+                    view::draw_terminal(p, term, v, *hover);
+                }
                 p.full_area();
-                view::draw_chrome(p, &v, &c);
+                for (d, color) in &dividers {
+                    p.rect(crate::render::Layer::UiShapes, (d.x + (d.w - line) / 2.0).round(), d.y, line, d.h, *color);
+                }
+                // The chrome takes the palette and scale from a view.
+                if let Some((_, _, v, _)) = panes.get(active_k) {
+                    view::draw_chrome(p, v, &c);
+                }
             });
         }
         let t1 = Instant::now();
@@ -2183,10 +2283,7 @@ impl State {
 
     /// The active tab's chat panel, laid out; None while it is closed.
     fn chat_layout(&self, cfg: &Config) -> Option<chat_ui::ChatLayout> {
-        let tab = self.tabs.get(self.active)?;
-        if !tab.chat.open {
-            return None;
-        }
+        let tab = &self.tabs[self.chat_pane()?];
         let (w, h) = self.renderer.size();
         let px = self.chat_px(cfg, tab);
         let top = self.top();
@@ -2209,6 +2306,15 @@ impl State {
     fn open_chat(&mut self, cfg: &Config, about: Option<u64>) {
         if self.ai_client(cfg).is_none() {
             return;
+        }
+        // A tab shows one chat: the other panes' chats close.
+        let (_, r) = self.group_of(self.active);
+        for i in r {
+            if i != self.active && self.tabs[i].chat.open {
+                self.stop_autopilot(i, "the chat was closed");
+                self.tabs[i].chat.open = false;
+                self.tabs[i].chat.focused = false;
+            }
         }
         let tab = self.tab_mut();
         tab.search.blur();
@@ -2556,6 +2662,9 @@ impl State {
             self.chat_drag = Some(cfg.ai.panel_width);
             return true;
         }
+        if let Some(i) = self.chat_pane().filter(|&i| i != self.active) {
+            self.select_tab(i);
+        }
         let tab = self.tab_mut();
         tab.search.blur();
         tab.chat.focused = true;
@@ -2578,7 +2687,8 @@ impl State {
             MouseScrollDelta::LineDelta(_, dy) => dy * step,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
-        let chat = &mut self.tab_mut().chat;
+        let Some(i) = self.chat_pane() else { return false };
+        let chat = &mut self.tabs[i].chat;
         chat.scroll = (chat.scroll + dy).clamp(0.0, l.max_scroll);
         self.window.request_redraw();
         true
@@ -2933,7 +3043,7 @@ impl State {
         let cell = self.renderer.cell();
         let pad = padding_px(cfg, self.scale());
         let gutter = gutter_px(cfg, cell.width, pad);
-        let (col, row, side) = cell_at(self.local_mouse(), self.top(), pad, gutter, (cell.width, cell.height), self.grid);
+        let (col, row, side) = cell_at(self.local_mouse(), self.top(), pad, gutter, (cell.width, cell.height), self.tabs.get(self.active).map_or(self.grid, |t| t.grid));
         (Point::new(Line(row as i32 - display_offset as i32), Column(col)), side, col, row)
     }
 
@@ -3412,6 +3522,25 @@ impl State {
         if self.on_chat_mouse_move(cfg, x, y) {
             return;
         }
+        if let Some(i) = self.divider_drag {
+            self.drag_divider(cfg, i, x);
+            self.set_cursor(CursorIcon::ColResize);
+            return;
+        }
+        if !self.selecting
+            && self.reported_button.is_none()
+            && self.scrollbar.drag.is_none()
+            && let Some(i) = self.divider_at(x, y)
+        {
+            if self.hover != Hover::Divider(i) || self.scrollbar.hover || self.search_hover {
+                self.hover = Hover::Divider(i);
+                self.scrollbar.hover = false;
+                self.search_hover = false;
+                self.window.request_redraw();
+            }
+            self.set_cursor(CursorIcon::ColResize);
+            return;
+        }
 
         let top = self.top();
         let scale = self.scale();
@@ -3489,6 +3618,11 @@ impl State {
                 if let Some(share) = self.chat_drag.take() {
                     self.window.request_redraw();
                     return Some(Action::AiChatWidth(share));
+                }
+                if self.divider_drag.take().is_some() {
+                    self.resize_grid(cfg);
+                    self.window.request_redraw();
+                    return None;
                 }
                 let dragged = self.panel_drag.take().is_some() | self.scrollbar.drag.take().is_some();
                 if dragged {
@@ -3608,6 +3742,21 @@ impl State {
 
         if pressed && self.on_chat_press(cfg, button) {
             return None;
+        }
+        if pressed
+            && button == WinitButton::Left
+            && let Some(i) = self.divider_at(x, y)
+        {
+            self.divider_drag = Some(i);
+            return None;
+        }
+        if pressed
+            && let Some(i) = self.pane_at(x, y)
+            && i != self.active
+        {
+            // A press in another pane focuses it, then acts there.
+            self.tab_mut().chat.focused = false;
+            self.select_tab(i);
         }
         if pressed && button == WinitButton::Left {
             // A click in the terminal gives it the keyboard.
@@ -3807,7 +3956,15 @@ impl State {
             return;
         }
         let Some(whole) = self.wheel_lines(delta) else { return };
+        // The pane under the pointer scrolls, focused or not.
+        let under = self.pane_at(self.mouse.0, self.mouse.1).unwrap_or(self.active);
+        let focused = std::mem::replace(&mut self.active, under);
+        self.wheel_terminal(cfg, whole);
+        self.active = focused;
+    }
 
+    /// The wheel turned `whole` lines over the terminal of pane `active`.
+    fn wheel_terminal(&mut self, cfg: &Config, whole: i32) {
         let offset = self.tab_mut().shown(|t| t.grid().display_offset());
         let (_, _, col, row) = self.mouse_cell(cfg, offset);
         let mode = *self.tabs[self.active].session.term.lock().mode();
@@ -3849,7 +4006,7 @@ impl State {
 
     /// Handles an event from tab `id`'s terminal. Returns true when the
     /// last tab closed and the app should quit.
-    fn on_term_event(&mut self, id: u64, event: TermEvent) -> bool {
+    fn on_term_event(&mut self, cfg: &Config, id: u64, event: TermEvent) -> bool {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return false };
         let active = i == self.active;
         let shown = self.group_of(i).0 == self.group_of(self.active).0;
@@ -3903,7 +4060,7 @@ impl State {
                     self.window.request_user_attention(Some(UserAttentionType::Informational));
                 }
             }
-            TermEvent::Exit | TermEvent::ChildExit(_) => return self.close_tab(i),
+            TermEvent::Exit | TermEvent::ChildExit(_) => return self.close_tab(cfg, i),
             TermEvent::CursorBlinkingChange | TermEvent::MouseCursorDirty => {}
         }
         false
@@ -3944,7 +4101,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         match event {
             UserEvent::Term(id, event) => {
-                if st.on_term_event(id, event) {
+                if st.on_term_event(cfg, id, event) {
                     el.exit();
                 }
             }
@@ -3961,7 +4118,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::History(id) => {
                 if let Some(i) = st.tabs.iter().position(|t| t.id == id) {
                     st.tabs[i].search_results();
-                    if i == st.active {
+                    if st.group_of(i).0 == st.group_of(st.active).0 {
                         st.scrolled();
                         st.window.request_redraw();
                     }
@@ -4153,6 +4310,14 @@ mod tests {
         assert_eq!(chat_share(900.0, 400.0), 0.56);
         assert_eq!(chat_share(900.0, 10.0), 0.8);
         assert_eq!(chat_share(900.0, 890.0), 0.2);
+    }
+
+    #[test]
+    fn pane_local_point_subtracts_the_pane_origin() {
+        let pane = ui::Rect { x: 503.0, y: 30.0, w: 497.0, h: 570.0 };
+        // Across only: the terminal is drawn from the window's top, below
+        // the bar (`View::top`), so y stays the window's.
+        assert_eq!(pane_local(pane, 600.0, 100.0), (97.0, 100.0));
     }
 
     #[test]
