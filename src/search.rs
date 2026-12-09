@@ -906,6 +906,9 @@ mod tests {
                 t.term.grid_mut().set_row_sink(Box::new(sink));
                 let text: String = (0..20_000).map(|i| if [5, 9000, 19_990].contains(&i) { format!("a needle {i}\n") } else { format!("hay {i}\n") }).collect();
                 t.feed(&text);
+                // The rows the grid dropped reach the history on its own
+                // thread: wait for them, or a count may miss some.
+                crate::history::scroll::settled(&mut t.term, &history);
                 let mut search = Search::new();
                 search.open();
                 Self { t, history, budget: Budget { bytes: 200 * 4 * 20 * CELL_BYTES }, scroller: Scroller::new(Quiet), searcher: Searcher::new(|| {}), search }
