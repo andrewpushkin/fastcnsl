@@ -4,7 +4,7 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
-## Unreleased
+## 0.1.217 (2026-12-09)
 
 - Ctrl+= and Ctrl+- zoom only the tab you are in (all of its panes);
   other tabs keep their font size, and the tab bar no longer grows with it.
