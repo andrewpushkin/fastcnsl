@@ -28,6 +28,7 @@ use crate::highlight::{self, CodeHighlighter};
 use crate::history::scroll::Scroller;
 use crate::history::search::Searcher;
 use crate::input::{self, MouseButton};
+use crate::layout;
 use crate::lines::{self, LineIndex};
 use crate::logging::{self, TabLog, Upto};
 use crate::remote;
@@ -489,6 +490,8 @@ struct State {
     /// While dragging the chat panel's divider: the panel's share of the
     /// window, saved to `[ai] panel_width` on release.
     chat_drag: Option<f32>,
+    /// Where the tab bar, panes and chat are (see `relayout`).
+    layout: layout::Layout,
     /// When the last frame finished, and how long it took to build and
     /// present: output redraws are paced by these.
     last_frame: Instant,
@@ -696,7 +699,7 @@ impl App {
         theme::spawn_os_theme_watcher(self.proxy.clone(), Some(os_dark));
         let palette = Palette::for_mode(cfg.theme, os_dark);
 
-        let grid = grid_size(&renderer, cfg, scale, 0.0);
+        let grid = new_tab_grid(&renderer, cfg, scale);
         let mut st = State {
             window,
             renderer,
@@ -739,6 +742,7 @@ impl App {
             panel_offset: (0.0, 0.0),
             panel_drag: None,
             chat_drag: None,
+            layout: layout::Layout::default(),
             keymap: Keymap::new(&cfg.keys),
             capturing: None,
             pending_keys: None,
@@ -1170,21 +1174,58 @@ fn columns(width: f32, pad: f32, gutter: f32, scrollbar: f32, cell_w: f32, panel
     ((width - panel - 2.0 * pad - gutter - scrollbar) / cell_w).floor().max(2.0) as u16
 }
 
-/// The grid that fits the window, less a chat panel `panel` px wide.
-fn grid_size(r: &Renderer, cfg: &Config, scale: f64, panel: f32) -> WindowSize {
-    let (w, h) = r.size();
+/// Columns and lines that fit a pane: `pad` on each side, the gutter
+/// and the scrollbar beside the text.
+fn grid_dims(area: ui::Rect, pad: f32, gutter: f32, scrollbar: f32, cell: (f32, f32)) -> (u16, u16) {
+    let cols = columns(area.w, pad, gutter, scrollbar, cell.0, 0.0);
+    let lines = ((area.h - 2.0 * pad) / cell.1).floor().max(1.0);
+    (cols, lines as u16)
+}
+
+/// The grid that fits a pane.
+fn grid_for(r: &Renderer, cfg: &Config, scale: f64, area: ui::Rect) -> WindowSize {
     let cell = r.cell();
     let pad = padding_px(cfg, scale as f32);
     let sb = ui::scrollbar_width(scale as f32);
-    let bar = chrome::tab_bar_height(&Metrics { width: w as f32, height: h as f32, scale: scale as f32, cw: cell.width, ch: cell.height });
-    let cols = columns(w as f32, pad, gutter_px(cfg, cell.width, pad), sb, cell.width, panel);
-    let lines = ((h as f32 - 2.0 * pad - bar) / cell.height).floor().max(1.0);
-    WindowSize {
-        num_cols: cols,
-        num_lines: lines as u16,
-        cell_width: cell.width as u16,
-        cell_height: cell.height as u16,
-    }
+    let (cols, lines) = grid_dims(area, pad, gutter_px(cfg, cell.width, pad), sb, (cell.width, cell.height));
+    WindowSize { num_cols: cols, num_lines: lines, cell_width: cell.width as u16, cell_height: cell.height as u16 }
+}
+
+/// Pixels between two panes.
+fn pane_gap(scale: f32) -> f32 {
+    (6.0 * scale).round()
+}
+
+/// Width of the tab list down the left side.
+fn tab_list_px(scale: f32) -> f32 {
+    (200.0 * scale).round()
+}
+
+/// Divides the window for a tab whose panes have `weights` and whose chat
+/// panel is `chat` px wide.
+fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f32], out: &mut layout::Layout) {
+    let (w, h) = r.size();
+    let cell = r.cell();
+    let s = scale as f32;
+    let bar = chrome::tab_bar_height(&Metrics { width: w as f32, height: h as f32, scale: s, cw: cell.width, ch: cell.height });
+    let input = layout::Input {
+        width: w as f32,
+        height: h as f32,
+        bar,
+        position: cfg.tab_position,
+        list: tab_list_px(s),
+        chat,
+        weights,
+        gap: pane_gap(s),
+    };
+    layout::compute(&input, out);
+}
+
+/// The grid of a new tab: one pane, no chat.
+fn new_tab_grid(r: &Renderer, cfg: &Config, scale: f64) -> WindowSize {
+    let mut l = layout::Layout::default();
+    window_layout(r, cfg, scale, 0.0, &[1.0], &mut l);
+    grid_for(r, cfg, scale, l.panes[0])
 }
 
 impl State {
@@ -1267,7 +1308,7 @@ impl State {
             let _ = proxy.send_event(UserEvent::History(id));
         });
         // New tabs have no chat open: the window's whole width.
-        let grid = grid_size(&self.renderer, cfg, self.window.scale_factor(), 0.0);
+        let grid = new_tab_grid(&self.renderer, cfg, self.window.scale_factor());
         let session = Session::spawn(cfg, grid, listener.clone())
             .map_err(|e| format!("starting {}: {e}", if cfg.shell.is_empty() { "shell" } else { &cfg.shell }))?;
         let code_theme = if self.palette.dark { &cfg.code_theme_dark } else { &cfg.code_theme_light };
@@ -1553,7 +1594,8 @@ impl State {
         let same = |a: WindowSize, b: WindowSize| (a.num_cols, a.num_lines, a.cell_width, a.cell_height) == (b.num_cols, b.num_lines, b.cell_width, b.cell_height);
         let mut changed = false;
         for i in 0..self.tabs.len() {
-            let size = grid_size(&self.renderer, cfg, scale, self.chat_px(cfg, &self.tabs[i]));
+            window_layout(&self.renderer, cfg, scale, self.chat_px(cfg, &self.tabs[i]), &[1.0], &mut self.layout);
+            let size = grid_for(&self.renderer, cfg, scale, self.layout.panes[0]);
             let tab = &mut self.tabs[i];
             let g = tab.grid;
             if same(size, g) {
@@ -1575,8 +1617,9 @@ impl State {
         let g = self.grid;
         let size = match self.tabs.get(self.active) {
             Some(tab) => tab.grid,
-            None => grid_size(&self.renderer, cfg, scale, 0.0),
+            None => new_tab_grid(&self.renderer, cfg, scale),
         };
+        self.relayout(cfg);
         if changed {
             self.resized_at = Some(Instant::now());
         }
@@ -1598,10 +1641,22 @@ impl State {
         (self.renderer.size().0 as f32 * share).round()
     }
 
-    /// Width of the active tab's terminal: the window less its chat panel.
-    fn term_width(&self, cfg: &Config) -> f32 {
-        let w = self.renderer.size().0 as f32;
-        self.tabs.get(self.active).map_or(w, |t| w - self.chat_px(cfg, t))
+    /// Lays the window out for the active tab.
+    fn relayout(&mut self, cfg: &Config) {
+        let chat = self.tabs.get(self.active).map_or(0.0, |t| self.chat_px(cfg, t));
+        let mut l = std::mem::take(&mut self.layout);
+        window_layout(&self.renderer, cfg, self.window.scale_factor(), chat, &[1.0], &mut l);
+        self.layout = l;
+    }
+
+    /// The active tab's pane, as last laid out.
+    fn pane(&self) -> ui::Rect {
+        self.layout.panes.first().copied().unwrap_or_default()
+    }
+
+    /// The pointer, across from the active pane's left edge (y unchanged).
+    fn local_mouse(&self) -> (f32, f32) {
+        (self.mouse.0 - self.pane().x, self.mouse.1)
     }
 
     /// Background tab `i` printed something: puts a bell on it.
@@ -1728,7 +1783,8 @@ impl State {
         let panel = self.panel(cfg);
         let top = self.top();
         let scale = self.scale();
-        let term_w = self.tab().chat.open.then(|| self.term_width(cfg));
+        self.relayout(cfg);
+        let pane = self.pane();
         let chat = self.chat_layout(cfg);
         let chat_focused = self.tab().chat.focused && self.focused && matches!(self.overlay, Overlay::None);
         // Lock through a cloned handle so the guard doesn't borrow `self.tabs`
@@ -1809,7 +1865,7 @@ impl State {
                 bookmarks: &tab.bookmarked,
                 flash,
                 scroll: Some(scroll),
-                width: term_w,
+                width: None,
             };
             let c = ChromeView {
                 caption: self.caption(),
@@ -1831,7 +1887,15 @@ impl State {
                 chat: chat.as_ref(),
                 chat_focused,
             };
-            self.renderer.build(|p| view::draw(p, term, &v, &c));
+            let hover = self.hover;
+            self.renderer.build(|p| {
+                // The terminal in its pane: from the pane's left edge, the
+                // window's full height (`View::top` keeps it below the bar).
+                p.set_area(pane.x, 0.0, pane.w, p.height);
+                view::draw_terminal(p, term, &v, hover);
+                p.full_area();
+                view::draw_chrome(p, &v, &c);
+            });
         }
         let t1 = Instant::now();
         let shown = self.renderer.present(self.palette.background);
@@ -1852,7 +1916,8 @@ impl State {
         }
     }
 
-    /// x (in pixels) is over the gutter's times or numbers.
+    /// x (in pixels from the pane's left edge) is over the gutter's times
+    /// or numbers.
     fn in_gutter(&self, cfg: &Config, x: f32) -> bool {
         let pad = padding_px(cfg, self.scale());
         let gutter = gutter_px(cfg, self.renderer.cell().width, pad);
@@ -2673,7 +2738,7 @@ impl State {
         let cell = self.renderer.cell();
         let pad = padding_px(cfg, self.scale());
         let gutter = gutter_px(cfg, cell.width, pad);
-        let (col, row, side) = cell_at(self.mouse, self.top(), pad, gutter, (cell.width, cell.height), self.grid);
+        let (col, row, side) = cell_at(self.local_mouse(), self.top(), pad, gutter, (cell.width, cell.height), self.grid);
         (Point::new(Line(row as i32 - display_offset as i32), Column(col)), side, col, row)
     }
 
@@ -3096,6 +3161,7 @@ impl State {
 
     fn on_mouse_move(&mut self, cfg: &Config, x: f32, y: f32) {
         self.mouse = (x, y);
+        self.relayout(cfg);
         let m = self.metrics();
 
         if let Some(((sx, sy), (ox, oy))) = self.panel_drag {
@@ -3152,16 +3218,18 @@ impl State {
 
         let top = self.top();
         let scale = self.scale();
-        let term_w = self.term_width(cfg);
+        let pane = self.pane();
+        // The scrollbar and search bars are laid out in the pane.
+        let lx = x - pane.x;
         let tab = &mut self.tabs[self.active];
         let (hist, scrolled) = tab.scroll_metrics();
         let (screen, offset) = tab.shown(|t| (t.grid().screen_lines(), t.grid().display_offset()));
-        let geo = ui::scroll_geometry(term_w, top, m.height, scale, hist, screen, scrolled);
+        let geo = ui::scroll_geometry(pane.w, top, m.height, scale, hist, screen, scrolled);
 
-        let over_bar = geo.as_ref().is_some_and(|g| g.track.contains(x, y));
-        let sg = ui::search_geometry(term_w, top, scale, m.cw, m.ch, tab.search.boxes.len(), tab.search.picker);
-        let over_search = tab.search.open && sg.contains(x, y);
-        let search_button = match sg.hit(x, y).filter(|_| tab.search.open) {
+        let over_bar = geo.as_ref().is_some_and(|g| g.track.contains(lx, y));
+        let sg = ui::search_geometry(pane.w, top, scale, m.cw, m.ch, tab.search.boxes.len(), tab.search.picker);
+        let over_search = tab.search.open && sg.contains(lx, y);
+        let search_button = match sg.hit(lx, y).filter(|_| tab.search.open) {
             None | Some(SearchHit::Bar(_)) => Hover::None,
             Some(h) => Hover::Search(h),
         };
@@ -3350,13 +3418,15 @@ impl State {
 
         let top = self.top();
         let scale = self.scale();
-        let term_w = self.term_width(cfg);
+        let pane = self.pane();
+        // The scrollbar, search bars and gutter are laid out in the pane.
+        let lx = x - pane.x;
         if pressed && button == WinitButton::Left {
             let tab = &mut self.tabs[self.active];
             if tab.search.open {
                 let s = &mut tab.search;
-                let g = ui::search_geometry(term_w, top, scale, m.cw, m.ch, s.boxes.len(), s.picker);
-                if let Some(hit) = g.hit(x, y) {
+                let g = ui::search_geometry(pane.w, top, scale, m.cw, m.ch, s.boxes.len(), s.picker);
+                if let Some(hit) = g.hit(lx, y) {
                     match hit {
                         SearchHit::Close(i) => s.remove_box(i),
                         SearchHit::Add(i) => s.add_box(i),
@@ -3381,10 +3451,10 @@ impl State {
             }
             let (hist, scrolled) = tab.scroll_metrics();
             let screen = tab.shown(|t| t.grid().screen_lines());
-            if let Some(g) = ui::scroll_geometry(term_w, top, m.height, scale, hist, screen, scrolled)
-                && g.track.contains(x, y)
+            if let Some(g) = ui::scroll_geometry(pane.w, top, m.height, scale, hist, screen, scrolled)
+                && g.track.contains(lx, y)
             {
-                if g.thumb.contains(x, y) {
+                if g.thumb.contains(lx, y) {
                     self.scrollbar.drag = Some(y - g.thumb.y);
                 } else {
                     tab.scroll(if y < g.thumb.y { Scroll::PageUp } else { Scroll::PageDown });
@@ -3397,7 +3467,7 @@ impl State {
         // The gutter: a menu for the command beside the click.
         if pressed
             && button == WinitButton::Left
-            && self.in_gutter(cfg, x)
+            && self.in_gutter(cfg, lx)
             && let Some((line, marked)) = self.bookmark_menu(cfg).target
         {
             self.overlay = Overlay::Menu(Menu::gutter(x, y, line, marked, &self.keymap));
@@ -3850,6 +3920,15 @@ mod tests {
         assert_eq!(chat_share(900.0, 400.0), 0.56);
         assert_eq!(chat_share(900.0, 10.0), 0.8);
         assert_eq!(chat_share(900.0, 890.0), 0.2);
+    }
+
+    #[test]
+    fn grid_for_matches_the_old_window_grid() {
+        let area = ui::Rect { x: 200.0, y: 30.0, w: 1000.0, h: 570.0 };
+        let lines = ((570.0f32 - 12.0) / 17.0).floor() as u16;
+        assert_eq!(grid_dims(area, 6.0, 0.0, 10.0, (8.0, 17.0)), (columns(1000.0, 6.0, 0.0, 10.0, 8.0, 0.0), lines));
+        // At least one line however short the area.
+        assert_eq!(grid_dims(ui::Rect { h: 5.0, ..area }, 6.0, 0.0, 10.0, (8.0, 17.0)).1, 1);
     }
 
     #[test]

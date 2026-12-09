@@ -149,15 +149,30 @@ fn span_at(spans: &[Span], col: u16) -> Option<Rgb> {
     spans.get(i).filter(|s| s.start <= col).map(|s| s.color)
 }
 
+/// A whole frame with the terminal at the window's left edge (tests).
+#[cfg(test)]
 pub fn draw<T: EventListener>(p: &mut Painter<'_>, term: &Term<T>, v: &View<'_>, c: &ChromeView<'_>) {
+    draw_terminal(p, term, v, c.hover);
+    draw_chrome(p, v, c);
+}
+
+/// One terminal: its grid, line numbers, bookmarks, scrollbar and search
+/// bars, in the painter's area (see `Painter::set_area`).
+pub fn draw_terminal<T: EventListener>(p: &mut Painter<'_>, term: &Term<T>, v: &View<'_>, hover: Hover) {
     draw_grid(p, term, v);
     draw_flash(p, v);
     draw_bookmarks(p, v);
     draw_line_numbers(p, v);
     draw_scrollbar(p, term, v);
     if v.search.open {
-        draw_search_bar(p, v, c.hover);
+        draw_search_bar(p, v, hover);
     }
+}
+
+/// Everything around the terminals, over the whole window: the chat
+/// panel, the tab bar, panels, menus and notices. Of `v`, only the
+/// palette and scale are used.
+pub fn draw_chrome(p: &mut Painter<'_>, v: &View<'_>, c: &ChromeView<'_>) {
     let m = Metrics { width: p.width, height: p.height, scale: v.scale, cw: p.cell.width, ch: p.cell.height };
     if let Some(chat) = c.chat {
         draw_chat(p, v.palette, v.scale, chat, c.hover, c.chat_focused);
