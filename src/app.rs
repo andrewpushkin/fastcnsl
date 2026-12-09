@@ -784,7 +784,11 @@ impl App {
         if old.antialiasing != cfg.antialiasing {
             st.renderer.set_subpixel(cfg.antialiasing.subpixel(crate::render::system_subpixel()));
         }
-        if old.padding != cfg.padding || old.line_numbers != cfg.line_numbers || old.ai.panel_width != cfg.ai.panel_width {
+        if old.padding != cfg.padding
+            || old.line_numbers != cfg.line_numbers
+            || old.ai.panel_width != cfg.ai.panel_width
+            || old.tab_position != cfg.tab_position
+        {
             st.resize_grid(cfg);
         }
         if old.theme != cfg.theme {
@@ -920,6 +924,7 @@ impl App {
             Action::Antialiasing(aa) => self.change_config(|c| c.antialiasing = aa),
             Action::CodeHighlight(on) => self.change_config(|c| c.code_highlight = on),
             Action::LineNumbers(mode) => self.change_config(|c| c.line_numbers = mode),
+            Action::TabPosition(pos) => self.change_config(|c| c.tab_position = pos),
             Action::LogNewTabs(on) => self.change_config(|c| c.log_new_tabs = on),
             Action::LogTimestamps(on) => self.change_config(|c| c.log_timestamps = on),
             Action::CopyTabText(i) if i < st.tabs.len() => st.copy_tab_text(i),
@@ -1643,6 +1648,7 @@ impl State {
             keys: self.keymap.clone(),
             capturing: self.capturing,
             line_numbers: cfg.line_numbers,
+            tab_position: cfg.tab_position,
             log_folder: logging::display_path(&cfg.log_dir()),
             log_new_tabs: cfg.log_new_tabs,
             log_timestamps: cfg.log_timestamps,

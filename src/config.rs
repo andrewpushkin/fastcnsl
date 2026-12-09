@@ -148,6 +148,8 @@ pub struct Config {
     /// "custom" (window buttons in the tab bar) or "system" (the OS title
     /// bar). On macOS a change applies after a restart.
     pub title_bar: TitleBar,
+    /// "top" (tabs along the top) or "left" (a list down the left side).
+    pub tab_position: TabPosition,
     /// Linux only: "auto", "wayland" or "x11". Applies after a restart.
     pub display_backend: DisplayBackend,
     /// Text smoothing: "auto" (ClearType where Windows uses it, else
@@ -283,6 +285,7 @@ impl Default for Config {
             code_theme_light: "InspiredGitHub".to_owned(),
             bold_is_bright: false,
             title_bar: TitleBar::Custom,
+            tab_position: TabPosition::Top,
             display_backend: DisplayBackend::Auto,
             antialiasing: Antialiasing::Auto,
             minimum_contrast: 4.5,
@@ -304,6 +307,7 @@ pub enum Setting {
     Theme,
     CodeHighlight,
     LineNumbers,
+    TabPosition,
     Gpu,
     FontFamily,
     FontSize,
@@ -316,10 +320,11 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 12] = [
+    pub const ALL: [Setting; 13] = [
         Setting::Theme,
         Setting::CodeHighlight,
         Setting::LineNumbers,
+        Setting::TabPosition,
         Setting::Gpu,
         Setting::FontFamily,
         Setting::FontSize,
@@ -338,6 +343,7 @@ impl Setting {
             Setting::Theme => cfg.theme == d.theme,
             Setting::CodeHighlight => cfg.code_highlight == d.code_highlight,
             Setting::LineNumbers => cfg.line_numbers == d.line_numbers,
+            Setting::TabPosition => cfg.tab_position == d.tab_position,
             Setting::Gpu => cfg.gpu == d.gpu,
             // The font list may spell a family with other capitals.
             Setting::FontFamily => cfg.font_family.eq_ignore_ascii_case(&d.font_family),
@@ -358,6 +364,7 @@ impl Setting {
             Setting::Theme => cfg.theme = d.theme,
             Setting::CodeHighlight => cfg.code_highlight = d.code_highlight,
             Setting::LineNumbers => cfg.line_numbers = d.line_numbers,
+            Setting::TabPosition => cfg.tab_position = d.tab_position,
             Setting::Gpu => cfg.gpu = d.gpu,
             Setting::FontFamily => cfg.font_family = d.font_family,
             Setting::FontSize => cfg.font_size = d.font_size,
@@ -661,6 +668,7 @@ mod tests {
         cfg.theme = ThemeMode::Light;
         cfg.code_highlight = false;
         cfg.line_numbers = LineNumbers::Off;
+        cfg.tab_position = TabPosition::Left;
         cfg.gpu = GpuBackend::Software;
         cfg.font_family = "Some Mono".into();
         cfg.font_size = 20.0;
@@ -804,6 +812,16 @@ mod tests {
         assert_eq!(DisplayBackend::X11.resolve(false), None, "no libxkbcommon-x11: don't crash");
         let cfg: Config = toml::from_str("display_backend = \"x11\"").unwrap();
         assert_eq!(cfg.display_backend, DisplayBackend::X11);
+    }
+
+    #[test]
+    fn tab_position_setting() {
+        assert_eq!(Config::default().tab_position, TabPosition::Top);
+        let mut cfg: Config = toml::from_str("tab_position = \"left\"").unwrap();
+        assert_eq!(cfg.tab_position, TabPosition::Left);
+        assert!(!Setting::TabPosition.is_default(&cfg));
+        Setting::TabPosition.reset(&mut cfg);
+        assert!(Setting::TabPosition.is_default(&cfg));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::ai::Provider;
-use crate::config::{Antialiasing, GpuBackend, LineNumbers, Setting, ThemeMode};
+use crate::config::{Antialiasing, GpuBackend, LineNumbers, Setting, TabPosition, ThemeMode};
 use crate::shortcuts::{Command, Keymap};
 use crate::shortcuts;
 use crate::ui::Rect;
@@ -40,6 +40,8 @@ pub enum Action {
     Antialiasing(Antialiasing),
     CodeHighlight(bool),
     LineNumbers(LineNumbers),
+    /// Tabs along the top or down the left side.
+    TabPosition(TabPosition),
     /// Switch the Options panel to this page.
     OptionsPage(OptionsPage),
     /// Graphics API for the next start.
@@ -718,6 +720,7 @@ pub struct OptionsState {
     /// The command waiting for new keys, if any.
     pub capturing: Option<Command>,
     pub line_numbers: LineNumbers,
+    pub tab_position: TabPosition,
     /// Options → Logging: the folder (as shown) and the two switches.
     pub log_folder: String,
     pub log_new_tabs: bool,
@@ -774,6 +777,7 @@ impl Default for OptionsState {
             keys: Keymap::default(),
             capturing: None,
             line_numbers: LineNumbers::Command,
+            tab_position: TabPosition::Top,
             log_folder: String::new(),
             log_new_tabs: false,
             log_timestamps: false,
@@ -814,7 +818,7 @@ pub fn options_panel(m: &Metrics, s: &OptionsState, offset: (f32, f32)) -> Panel
     let list_rows = Command::ALL.len() + 1 + fixed.len();
     let shortcut_rows = (list_rows as f32 * 0.8).ceil() as usize;
     // Header, tabs and rules take 3 rows; General needs 10.
-    const GENERAL_ROWS: usize = 10;
+    const GENERAL_ROWS: usize = 11;
     let mut b = PanelBuilder::new(m, cols, 3.0 + shortcut_rows.max(GENERAL_ROWS) as f32, offset);
     b.header("Options");
 
@@ -875,6 +879,15 @@ pub fn options_panel(m: &Metrics, s: &OptionsState, offset: (f32, f32)) -> Panel
                     c = b.button(c, name, Action::LineNumbers(mode), s.line_numbers == mode);
                 }
                 b.reset(c, s, Setting::LineNumbers);
+                b.next();
+            }
+            if b.fits_rows(1) {
+                b.text(0.0, "Tabs", TextStyle::Normal);
+                let mut c = label_w;
+                for (name, pos) in [("Top", TabPosition::Top), ("Left", TabPosition::Left)] {
+                    c = b.button(c, name, Action::TabPosition(pos), s.tab_position == pos);
+                }
+                b.reset(c, s, Setting::TabPosition);
                 b.next();
             }
             if !compact {
@@ -1735,6 +1748,17 @@ mod tests {
     }
 
     #[test]
+    fn general_page_offers_the_tab_position() {
+        let m = Metrics { width: 1200.0, height: 900.0, scale: 1.0, cw: 8.0, ch: 17.0 };
+        let p = options_panel(&m, &OptionsState { page: OptionsPage::General, ..OptionsState::default() }, (0.0, 0.0));
+        let find = |pos| p.buttons.iter().find(|b| b.action == Action::TabPosition(pos)).expect("a tab position button");
+        assert!(find(TabPosition::Top).active, "top by default");
+        assert!(!find(TabPosition::Left).active);
+        assert_eq!((find(TabPosition::Top).label.as_str(), find(TabPosition::Left).label.as_str()), ("Top", "Left"));
+        assert!(p.lines.iter().any(|l| l.text == "Tabs"));
+    }
+
+    #[test]
     fn general_page_links_to_the_font_page() {
         let p = options_panel(&m(), &OptionsState { font_in_use: "Mono".into(), font_size: 12.0, ..OptionsState::default() }, (0.0, 0.0));
         let b = p.buttons.iter().find(|b| b.style == ButtonStyle::Normal && b.action == Action::OptionsPage(OptionsPage::Font)).unwrap();
@@ -2081,7 +2105,7 @@ mod tests {
         let overlaps = |a: Rect, b: Rect| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
         let smoothing = if cfg!(windows) { vec![Setting::Antialiasing] } else { vec![] };
         let pages = [
-            (OptionsPage::General, vec![Setting::Theme, Setting::CodeHighlight, Setting::LineNumbers, Setting::Gpu]),
+            (OptionsPage::General, vec![Setting::Theme, Setting::CodeHighlight, Setting::LineNumbers, Setting::TabPosition, Setting::Gpu]),
             (OptionsPage::Font, [vec![Setting::FontSize, Setting::LineHeight, Setting::BoldIsBright], smoothing, vec![Setting::FontFamily]].concat()),
             (OptionsPage::Logging, vec![Setting::LogFolder, Setting::LogNewTabs, Setting::LogTimestamps]),
         ];
