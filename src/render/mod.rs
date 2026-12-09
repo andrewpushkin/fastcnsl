@@ -215,8 +215,13 @@ pub struct Painter<'a> {
     /// The font text is drawn in (see `set_face`), and its cell.
     face: Face,
     pub cell: CellMetrics,
+    /// The size of the area being drawn (see `set_area`).
     pub width: f32,
     pub height: f32,
+    /// Where that area starts in the window, added to every quad.
+    origin: [f32; 2],
+    /// The window's size, for `full_area`.
+    full: (f32, f32),
 }
 
 impl<'a> Painter<'a> {
@@ -228,7 +233,27 @@ impl<'a> Painter<'a> {
         height: f32,
     ) -> Self {
         let cell = glyphs.metrics(Face::Terminal);
-        Self { layers, glyphs, queue, face: Face::Terminal, cell, width, height }
+        Self { layers, glyphs, queue, face: Face::Terminal, cell, width, height, origin: [0.0; 2], full: (width, height) }
+    }
+
+    /// Draws into the area at (x, y), `w` by `h`, from here on: quads are
+    /// moved by (x, y), rounded to whole pixels, and `width`/`height` are
+    /// the area's.
+    pub fn set_area(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.origin = [x.round(), y.round()];
+        (self.width, self.height) = (w, h);
+    }
+
+    /// Draws into the whole window again.
+    pub fn full_area(&mut self) {
+        self.origin = [0.0; 2];
+        (self.width, self.height) = self.full;
+    }
+
+    fn push(&mut self, layer: Layer, mut q: Instance) {
+        q.pos[0] += self.origin[0];
+        q.pos[1] += self.origin[1];
+        self.layers[layer as usize].push(q);
     }
 
     /// Draws text in `face` from here on; `cell` becomes its cell.
@@ -238,7 +263,7 @@ impl<'a> Painter<'a> {
     }
 
     pub fn rect(&mut self, layer: Layer, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [x, y],
             size: [w, h],
             uv: [0.0; 4],
@@ -250,7 +275,7 @@ impl<'a> Painter<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn rounded(&mut self, layer: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, color: [f32; 4]) {
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [x, y],
             size: [w, h],
             uv: [0.0; 4],
@@ -263,7 +288,7 @@ impl<'a> Painter<'a> {
     /// An anti-aliased × filling the `size` square at (x, y), drawn with
     /// lines `stroke` pixels wide.
     pub fn cross(&mut self, layer: Layer, x: f32, y: f32, size: f32, stroke: f32, color: [f32; 4]) {
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [x, y],
             size: [size, size],
             uv: [0.0; 4],
@@ -278,7 +303,7 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&mut self, layer: Layer, cx: f32, cy: f32, r: f32, stroke: f32, left: bool, up: bool, color: [f32; 4]) {
         let s = r + stroke / 2.0 + 1.0;
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [if left { cx - s } else { cx }, if up { cy - s } else { cy }],
             size: [s, s],
             uv: [0.0; 4],
@@ -297,7 +322,7 @@ impl<'a> Painter<'a> {
         let Some(g) = self.glyphs.get_in(self.queue, self.face, c, style) else { return };
         // Whole pixels: the atlas is sampled texel for pixel, and a glyph
         // half a pixel off would land each pixel between two texels.
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [(x + g.left).round(), (y + self.cell.baseline - g.top).round()],
             size: [g.uv[2], g.uv[3]],
             uv: g.uv,
@@ -312,7 +337,7 @@ impl<'a> Painter<'a> {
     pub fn icon(&mut self, layer: Layer, c: char, cx: f32, cy: f32, color: [f32; 4]) {
         let Some(g) = self.glyphs.get_in(self.queue, self.face, c, GlyphStyle::REGULAR) else { return };
         let (w, h) = (g.uv[2], g.uv[3]);
-        self.layers[layer as usize].push(Instance {
+        self.push(layer, Instance {
             pos: [(cx - w / 2.0).round(), (cy - h / 2.0).round()],
             size: [w, h],
             uv: g.uv,
@@ -800,6 +825,22 @@ mod tests {
         // Three visible glyphs; the space draws nothing.
         assert_eq!(c.glyph_count(Layer::OverlayText), 3);
         assert!(c.layer(Layer::Text).is_empty());
+    }
+
+    #[test]
+    fn an_area_offsets_quads_and_sets_the_size() {
+        let Some(mut c) = Canvas::new() else { return };
+        c.paint(800.0, 600.0, |p| {
+            p.set_area(100.4, 30.0, 300.0, 200.0);
+            assert_eq!((p.width, p.height), (300.0, 200.0));
+            p.rect(Layer::UiShapes, 5.0, 6.0, 10.0, 10.0, [1.0; 4]);
+            p.full_area();
+            assert_eq!((p.width, p.height), (800.0, 600.0));
+            p.rect(Layer::UiShapes, 5.0, 6.0, 10.0, 10.0, [1.0; 4]);
+        });
+        let q = c.layer(Layer::UiShapes);
+        assert_eq!(q[0].pos, [105.0, 36.0]);
+        assert_eq!(q[1].pos, [5.0, 6.0]);
     }
 
     #[test]
