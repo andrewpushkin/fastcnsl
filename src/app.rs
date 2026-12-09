@@ -3497,7 +3497,8 @@ impl State {
                 }
                 (Hover::Plus, WinitButton::Left) => return Some(Action::NewTab),
                 (Hover::TabClose(g), WinitButton::Left) | (Hover::Tab(g) | Hover::TabClose(g), WinitButton::Middle) => {
-                    return Some(Action::CloseTabAt(g));
+                    self.select_group(g);
+                    return Some(Action::CloseTab);
                 }
                 (Hover::Tab(g), WinitButton::Left) => self.select_group(g),
                 (Hover::Tab(i) | Hover::TabClose(i), WinitButton::Right) => {
