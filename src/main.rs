@@ -11,6 +11,7 @@ mod chat_ui;
 mod chrome;
 mod config;
 mod detect;
+mod groups;
 mod highlight;
 mod history;
 mod input;

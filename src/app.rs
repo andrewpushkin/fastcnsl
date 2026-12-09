@@ -4,6 +4,7 @@
 //! button) becomes an [`Action`] and goes through [`App::perform`]. The
 //! shortcut table shown to users lives in `shortcuts.rs`.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window, WindowId};
 use crate::ai::{self, AiEvent};
 use crate::chat_ui::{self, ChatPanel};
 use crate::chrome::{self, Action, BookmarkMenu, Caption, Menu, Metrics, OptionsPage, OptionsState, Panel};
+use crate::groups;
 use crate::config::{Config, ConfigWatcher, GpuBackend, Setting, TabPosition, ThemeMode};
 use crate::detect;
 use crate::highlight::{self, CodeHighlighter};
@@ -201,6 +203,14 @@ struct Tab {
     chat: ChatPanel,
     /// When the program last printed something (Autopilot waits for quiet).
     last_output: Instant,
+    /// The tab-bar entry this pane belongs to; the panes of one entry sit
+    /// next to each other in `State::tabs`, left to right.
+    group: u64,
+    /// This pane's share of its group's width, relative to its neighbours.
+    weight: f32,
+    /// When this pane last had the focus (`State::next_focus`), so a tab
+    /// comes back to the pane that was focused in it.
+    focused_at: u64,
 }
 
 impl Tab {
@@ -432,6 +442,8 @@ struct State {
     tabs: Vec<Tab>,
     active: usize,
     next_tab_id: u64,
+    /// Counts focus changes, for `Tab::focused_at`.
+    next_focus: u64,
     overlay: Overlay,
     hover: Hover,
     palette: Palette,
@@ -711,6 +723,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             next_tab_id: 1,
+            next_focus: 0,
             overlay: Overlay::None,
             hover: Hover::None,
             palette,
@@ -894,8 +907,8 @@ impl App {
                 }
             }
             Action::CloseTab => {
-                let i = st.active;
-                if st.close_tab(i) {
+                let g = st.group_of(st.active).0;
+                if st.close_group(g) {
                     el.exit();
                 }
             }
@@ -938,9 +951,10 @@ impl App {
             Action::TabPosition(pos) => self.change_config(|c| c.tab_position = pos),
             Action::LogNewTabs(on) => self.change_config(|c| c.log_new_tabs = on),
             Action::LogTimestamps(on) => self.change_config(|c| c.log_timestamps = on),
-            Action::CopyTabText(i) if i < st.tabs.len() => st.copy_tab_text(i),
-            Action::SaveTabText(i) if i < st.tabs.len() => st.save_tab_text(&self.cfg, i),
-            Action::ToggleTabLog(i) if i < st.tabs.len() => {
+            Action::CopyTabText(g) if g < st.groups().len() => st.copy_tab_text(st.group_focus(g)),
+            Action::SaveTabText(g) if g < st.groups().len() => st.save_tab_text(&self.cfg, st.group_focus(g)),
+            Action::ToggleTabLog(g) if g < st.groups().len() => {
+                let i = st.group_focus(g);
                 if st.tabs[i].log.is_some() {
                     st.stop_log(i);
                 } else {
@@ -948,8 +962,8 @@ impl App {
                 }
             }
             Action::NextTab | Action::PreviousTab => st.cycle_tab(action == Action::NextTab),
-            Action::CloseTabAt(i) => {
-                if st.close_tab(i) {
+            Action::CloseTabAt(g) => {
+                if st.close_group(g) {
                     el.exit();
                 }
             }
@@ -1018,9 +1032,9 @@ impl App {
             }
             // From a menu: open it with the keyboard (the shortcut toggles, in on_key).
             Action::AiChat => st.open_chat(&self.cfg, None),
-            Action::AiChatAt(i) => {
-                if i < st.tabs.len() {
-                    st.select_tab(i);
+            Action::AiChatAt(g) => {
+                if g < st.groups().len() {
+                    st.select_group(g);
                     st.open_chat(&self.cfg, None);
                 }
             }
@@ -1272,7 +1286,7 @@ impl State {
     }
 
     fn tab_bar(&self) -> chrome::TabBar {
-        chrome::tab_bar(&self.metrics(), self.tabs.len(), &self.caption(), self.tab_position, self.tab_scroll)
+        chrome::tab_bar(&self.metrics(), self.groups().len(), &self.caption(), self.tab_position, self.tab_scroll)
     }
 
     /// Window edge under (x, y) when the app draws its own frame.
@@ -1343,6 +1357,9 @@ impl State {
             grid,
             chat: ChatPanel::new(),
             last_output: Instant::now(),
+            group: id,
+            weight: 1.0,
+            focused_at: 0,
         });
         self.relabel();
         self.select_tab(self.tabs.len() - 1);
@@ -1508,8 +1525,10 @@ impl State {
     /// Rebuilds the "Tab N: app" labels after tabs open, close or run
     /// something new.
     fn relabel(&mut self) {
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
-            write_label(&mut tab.label, i, tab.name.as_deref().unwrap_or(&tab.app));
+        for (g, r) in self.groups().into_iter().enumerate() {
+            for tab in &mut self.tabs[r] {
+                write_label(&mut tab.label, g, tab.name.as_deref().unwrap_or(&tab.app));
+            }
         }
         self.update_window_title();
     }
@@ -1520,17 +1539,20 @@ impl State {
         }
     }
 
-    /// Index of the tab `which` names: its 1-based number or its name
-    /// (the active tab if None).
+    /// The tab-bar entry `which` names: its 1-based number or the name of
+    /// one of its panes (the active entry if None).
     fn find_tab(&self, which: Option<&str>) -> Result<usize, String> {
-        let Some(w) = which else { return Ok(self.active) };
+        let current = self.group_of(self.active).0;
+        let Some(w) = which else { return Ok(current) };
+        let n_groups = self.groups().len();
         if let Ok(n) = w.parse::<usize>() {
-            return (1..=self.tabs.len()).contains(&n).then(|| n - 1).ok_or_else(|| format!("no tab {n}; there are {}", self.tabs.len()));
+            return (1..=n_groups).contains(&n).then(|| n - 1).ok_or_else(|| format!("no tab {n}; there are {n_groups}"));
         }
         self.tabs
             .iter()
             .position(|t| t.name.as_deref() == Some(w))
             .or_else(|| self.tabs.iter().position(|t| t.app == w))
+            .map(|i| self.group_of(i).0)
             .ok_or_else(|| format!("no tab named {w}"))
     }
 
@@ -1540,13 +1562,13 @@ impl State {
         self.window.request_redraw();
         match command {
             remote::Command::NewTab { name, command } => {
-                let r = self.new_tab_with(cfg, name, command).map(|()| format!("opened tab {}", self.tabs.len()));
+                let r = self.new_tab_with(cfg, name, command).map(|()| format!("opened tab {}", self.groups().len()));
                 (r, false)
             }
             remote::Command::CloseTab(which) => match self.find_tab(which.as_deref()) {
-                Ok(i) => {
-                    let label = self.tabs[i].label.clone();
-                    let last = self.close_tab(i);
+                Ok(g) => {
+                    let label = self.tabs[self.group_focus(g)].label.clone();
+                    let last = self.close_group(g);
                     (Ok(format!("closed {label}")), last)
                 }
                 Err(e) => (Err(e), false),
@@ -1555,44 +1577,111 @@ impl State {
         }
     }
 
-    /// Closes a tab; returns true when it was the last one.
+    /// The tab-bar entries: index ranges of `tabs` (panes) that share a group.
+    fn groups(&self) -> Vec<Range<usize>> {
+        groups::ranges(self.tabs.iter().map(|t| t.group))
+    }
+
+    /// The entry pane `i` is in, and its panes.
+    fn group_of(&self, i: usize) -> (usize, Range<usize>) {
+        groups::of(&self.groups(), i)
+    }
+
+    /// The pane of entry `g` that was focused last.
+    fn group_focus(&self, g: usize) -> usize {
+        self.group_focus_in(self.groups().get(g).cloned().unwrap_or(0..0))
+    }
+
+    /// The pane of the entry with panes `r` that was focused last.
+    fn group_focus_in(&self, r: Range<usize>) -> usize {
+        r.max_by_key(|&i| self.tabs[i].focused_at).unwrap_or(self.active)
+    }
+
+    /// Shows entry `g`, with the pane focused that was focused in it last.
+    fn select_group(&mut self, g: usize) {
+        if g < self.groups().len() {
+            self.select_tab(self.group_focus(g));
+        }
+    }
+
+    /// Closes pane `i`. The pane to its left takes its width (the one to
+    /// its right when it was the leftmost) and becomes the entry's focused
+    /// pane. Returns true when it was the last pane of the last entry.
     fn close_tab(&mut self, i: usize) -> bool {
         if i >= self.tabs.len() {
             return false;
         }
+        let (_, r) = self.group_of(i);
+        let mut weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
+        let heir = r.start + groups::close(&mut weights, i - r.start);
+        let was_active = self.active == i;
         self.finish_log(i);
         self.tabs.remove(i);
         if self.tabs.is_empty() {
             return true;
         }
-        if self.active > i || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
+        for (tab, w) in self.tabs[r.start..r.end - 1].iter_mut().zip(weights) {
+            tab.weight = w;
+        }
+        if r.len() > 1 {
+            // The entry stays; its neighbour takes over the focus in it.
+            self.next_focus += 1;
+            self.tabs[heir].focused_at = self.next_focus;
+            if was_active {
+                self.active = heir;
+            } else if self.active > i {
+                self.active -= 1;
+            }
+        } else if was_active {
+            // The entry is gone: show the one that took its place.
+            self.active = r.start.min(self.tabs.len() - 1);
+            self.active = self.group_focus(self.group_of(self.active).0);
+        } else if self.active > i {
+            self.active -= 1;
         }
         self.relabel();
         self.select_tab(self.active);
         false
     }
 
+    /// Closes every pane of entry `g`; true when it was the last entry.
+    fn close_group(&mut self, g: usize) -> bool {
+        let Some(r) = self.groups().get(g).cloned() else { return false };
+        for i in r.rev() {
+            if self.close_tab(i) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Gives pane `i` the focus, showing its entry.
     fn select_tab(&mut self, i: usize) {
         self.active = i.min(self.tabs.len() - 1);
+        self.next_focus += 1;
+        self.tabs[self.active].focused_at = self.next_focus;
         self.reveal_active_tab();
         self.grid = self.tabs[self.active].grid;
-        self.tabs[self.active].activity = false;
+        let (_, r) = self.group_of(self.active);
+        for tab in &mut self.tabs[r] {
+            tab.activity = false;
+        }
         self.selecting = false;
         self.reported_button = None;
         self.update_window_title();
         self.window.request_redraw();
     }
 
-    /// The right-click menu of tab `i`.
-    fn tab_menu(&self, x: f32, y: f32, i: usize) -> Menu {
-        Menu::tab(x, y, i, &self.tabs[i].label, self.tabs[i].log.is_some(), self.tabs.len(), &self.keymap)
+    /// The right-click menu of entry `g`.
+    fn tab_menu(&self, x: f32, y: f32, g: usize) -> Menu {
+        let t = &self.tabs[self.group_focus(g)];
+        Menu::tab(x, y, g, &t.label, t.log.is_some(), self.groups().len(), &self.keymap)
     }
 
     fn cycle_tab(&mut self, forward: bool) {
-        let n = self.tabs.len();
-        let i = if forward { (self.active + 1) % n } else { (self.active + n - 1) % n };
-        self.select_tab(i);
+        let n = self.groups().len();
+        let g = self.group_of(self.active).0;
+        self.select_group(if forward { (g + 1) % n } else { (g + n - 1) % n });
     }
 
     /// Sizes each tab's grid to the window, less its chat panel; tabs
@@ -1794,6 +1883,8 @@ impl State {
         self.relayout(cfg);
         let pane = self.pane();
         let chat = self.chat_layout(cfg);
+        let groups = self.groups();
+        let focused: Vec<usize> = groups.iter().map(|r| self.group_focus_in(r.clone())).collect();
         let window_title = self.tab().shell_title.clone().unwrap_or_else(|| self.tab().label.clone());
         let chat_focused = self.tab().chat.focused && self.focused && matches!(self.overlay, Overlay::None);
         // Lock through a cloned handle so the guard doesn't borrow `self.tabs`
@@ -1882,8 +1973,8 @@ impl State {
                 tab_scroll: self.tab_scroll,
                 title: &window_title,
                 maximized: self.window.is_maximized(),
-                titles: self.tabs.iter().map(|t| t.label.as_str()).collect(),
-                active: self.active,
+                titles: focused.iter().map(|&i| self.tabs[i].label.as_str()).collect(),
+                active: self.group_of(self.active).0,
                 hover: self.hover,
                 menu_open: matches!(self.overlay, Overlay::Menu(_)),
                 menu: match &self.overlay {
@@ -1891,9 +1982,9 @@ impl State {
                     _ => None,
                 },
                 panel: panel.as_ref(),
-                logging: self.tabs.iter().map(|t| t.log.is_some()).collect(),
-                activity: self.tabs.iter().map(|t| t.activity).collect(),
-                autopilot: self.tabs.iter().map(|t| t.chat.chat.autopilot).collect(),
+                logging: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.log.is_some())).collect(),
+                activity: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.activity)).collect(),
+                autopilot: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.chat.chat.autopilot)).collect(),
                 toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
                 size: size_text.as_deref(),
                 chat: chat.as_ref(),
@@ -3036,10 +3127,8 @@ impl State {
 
         // Ctrl+1 … Ctrl+0. Without such a tab the key does nothing, rather
         // than reaching the shell only while there are few tabs.
-        if let Some(i) = Combo::from_event(&event, m).and_then(|c| self.keymap.tab_number(&c)) {
-            if i < self.tabs.len() {
-                self.select_tab(i);
-            }
+        if let Some(g) = Combo::from_event(&event, m).and_then(|c| self.keymap.tab_number(&c)) {
+            self.select_group(g);
             return None;
         }
 
@@ -3403,15 +3492,14 @@ impl State {
                 (Hover::MenuButton, WinitButton::Left) => {
                     let bar = self.tab_bar();
                     let sel = self.has_selection();
-                    self.overlay = Overlay::Menu(Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.tabs.len(), &self.keymap));
+                    self.overlay = Overlay::Menu(Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.groups().len(), &self.keymap));
                     self.window.request_redraw();
                 }
                 (Hover::Plus, WinitButton::Left) => return Some(Action::NewTab),
-                (Hover::TabClose(i), WinitButton::Left) | (Hover::Tab(i) | Hover::TabClose(i), WinitButton::Middle) => {
-                    self.select_tab(i);
-                    return Some(Action::CloseTab);
+                (Hover::TabClose(g), WinitButton::Left) | (Hover::Tab(g) | Hover::TabClose(g), WinitButton::Middle) => {
+                    return Some(Action::CloseTabAt(g));
                 }
-                (Hover::Tab(i), WinitButton::Left) => self.select_tab(i),
+                (Hover::Tab(g), WinitButton::Left) => self.select_group(g),
                 (Hover::Tab(i) | Hover::TabClose(i), WinitButton::Right) => {
                     self.overlay = Overlay::Menu(self.tab_menu(x, y, i));
                     self.window.request_redraw();
@@ -3580,7 +3668,7 @@ impl State {
     fn wheel_tab_list(&mut self, delta: MouseScrollDelta) {
         let Some(whole) = self.wheel_lines(delta) else { return };
         let rows = self.tab_list_rows();
-        let max = (self.tabs.len() + 1).saturating_sub(rows.max(1));
+        let max = (self.groups().len() + 1).saturating_sub(rows.max(1));
         let first = (self.tab_scroll as i64 - i64::from(whole)).clamp(0, max as i64) as usize;
         if first != self.tab_scroll {
             self.tab_scroll = first;
@@ -3598,7 +3686,8 @@ impl State {
 
     /// Scrolls the tab list so the active tab's row is in view.
     fn reveal_active_tab(&mut self) {
-        self.tab_scroll = chrome::list_scroll(self.tabs.len(), self.tab_list_rows(), self.active, self.tab_scroll);
+        let (g, _) = self.group_of(self.active);
+        self.tab_scroll = chrome::list_scroll(self.groups().len(), self.tab_list_rows(), g, self.tab_scroll);
     }
 
     fn on_wheel(&mut self, cfg: &Config, delta: MouseScrollDelta) {
@@ -3666,6 +3755,7 @@ impl State {
     fn on_term_event(&mut self, id: u64, event: TermEvent) -> bool {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return false };
         let active = i == self.active;
+        let shown = self.group_of(i).0 == self.group_of(self.active).0;
         match event {
             TermEvent::Wakeup => {
                 self.tabs[i].last_output = Instant::now();
@@ -3673,7 +3763,7 @@ impl State {
                 self.tabs[i].search.content_changed();
                 self.record_line_times(i);
                 self.write_log(i);
-                if active {
+                if shown {
                     self.redraw_for_output();
                 } else {
                     self.mark_activity(i);
