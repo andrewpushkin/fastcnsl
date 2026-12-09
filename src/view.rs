@@ -86,6 +86,8 @@ pub struct ChromeView<'a> {
     /// the list shows.
     pub position: TabPosition,
     pub tab_scroll: usize,
+    /// Width of the tab list in logical pixels.
+    pub list_width: f32,
     /// The window's title, shown in the strip above the tab list.
     pub title: &'a str,
     pub maximized: bool,
@@ -290,7 +292,7 @@ fn draw_chat(p: &mut Painter<'_>, pal: &Palette, scale: f32, l: &crate::chat_ui:
 }
 
 fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<'_>) {
-    let bar = chrome::tab_bar(m, c.titles.len(), &c.caption, c.position, c.tab_scroll);
+    let bar = chrome::tab_bar(m, c.titles.len(), &c.caption, c.position, c.list_width, c.tab_scroll);
     let bar_bg = tab_bar_background(pal);
     p.rect(Layer::UiShapes, 0.0, 0.0, m.width, bar.height, bar_bg.rgba(1.0));
     let r = m.scale * 6.0;
@@ -1049,6 +1051,7 @@ mod tests {
             caption: Caption::NONE,
             position: TabPosition::Top,
             tab_scroll: 0,
+            list_width: 200.0,
             title: "",
             maximized: false,
             titles,

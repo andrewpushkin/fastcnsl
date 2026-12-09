@@ -573,6 +573,11 @@ struct State {
     /// tab the list shows.
     tab_position: TabPosition,
     tab_scroll: usize,
+    /// Width of the tab list in logical pixels: the setting, or where its
+    /// edge is being dragged to.
+    tab_list_w: f32,
+    /// The tab list's edge is being dragged.
+    tab_list_drag: bool,
     /// When the last frame finished, and how long it took to build and
     /// present: output redraws are paced by these.
     last_frame: Instant,
@@ -780,7 +785,7 @@ impl App {
         theme::spawn_os_theme_watcher(self.proxy.clone(), Some(os_dark));
         let palette = Palette::for_mode(cfg.theme, os_dark);
 
-        let grid = new_tab_grid(&renderer, renderer.cell(), cfg, scale);
+        let grid = new_tab_grid(&renderer, renderer.cell(), cfg, scale, cfg.tab_list_width);
         let mut st = State {
             window,
             renderer,
@@ -828,6 +833,8 @@ impl App {
             layout: layout::Layout::default(),
             tab_position: cfg.tab_position,
             tab_scroll: 0,
+            tab_list_w: cfg.tab_list_width,
+            tab_list_drag: false,
             keymap: Keymap::new(&cfg.keys),
             capturing: None,
             pending_keys: None,
@@ -883,8 +890,10 @@ impl App {
             || old.line_numbers != cfg.line_numbers
             || old.ai.panel_width != cfg.ai.panel_width
             || old.tab_position != cfg.tab_position
+            || old.tab_list_width != cfg.tab_list_width
         {
             st.tab_position = cfg.tab_position;
+            st.tab_list_w = cfg.tab_list_width;
             st.resize_grid(cfg);
         }
         if old.theme != cfg.theme {
@@ -1034,6 +1043,7 @@ impl App {
             Action::CodeHighlight(on) => self.change_config(|c| c.code_highlight = on),
             Action::LineNumbers(mode) => self.change_config(|c| c.line_numbers = mode),
             Action::TabPosition(pos) => self.change_config(|c| c.tab_position = pos),
+            Action::TabListWidth(w) => self.change_config(|c| c.tab_list_width = w),
             Action::LogNewTabs(on) => self.change_config(|c| c.log_new_tabs = on),
             Action::LogTimestamps(on) => self.change_config(|c| c.log_timestamps = on),
             Action::CopyTabText(g) if g < st.groups().len() => st.copy_tab_text(st.group_focus(g)),
@@ -1301,14 +1311,10 @@ fn pane_gap(scale: f32) -> f32 {
     (6.0 * scale).round()
 }
 
-/// Width of the tab list down the left side.
-fn tab_list_px(scale: f32) -> f32 {
-    (200.0 * scale).round()
-}
 
 /// Divides the window for a tab whose panes have `weights` and whose chat
-/// panel is `chat` px wide.
-fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f32], out: &mut layout::Layout) {
+/// panel is `chat` px wide; the tab list (left) is `list_w` logical px wide.
+fn window_layout(r: &Renderer, cfg: &Config, scale: f64, list_w: f32, chat: f32, weights: &[f32], out: &mut layout::Layout) {
     let (w, h) = r.size();
     let s = scale as f32;
     let bar_cell = r.glyphs.metrics(Face::Bar);
@@ -1318,7 +1324,7 @@ fn window_layout(r: &Renderer, cfg: &Config, scale: f64, chat: f32, weights: &[f
         height: h as f32,
         bar,
         position: cfg.tab_position,
-        list: tab_list_px(s),
+        list: (list_w * s).round(),
         chat,
         weights,
         gap: pane_gap(s),
@@ -1340,9 +1346,9 @@ fn min_pane_px(r: &Renderer, cfg: &Config, scale: f64) -> f32 {
 }
 
 /// The grid of a new tab in a font whose cell is `cell`: one pane, no chat.
-fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64) -> WindowSize {
+fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64, list_w: f32) -> WindowSize {
     let mut l = layout::Layout::default();
-    window_layout(r, cfg, scale, 0.0, &[1.0], &mut l);
+    window_layout(r, cfg, scale, list_w, 0.0, &[1.0], &mut l);
     grid_for(cell, cfg, scale, l.panes[0])
 }
 
@@ -1385,7 +1391,7 @@ impl State {
     }
 
     fn tab_bar(&self) -> chrome::TabBar {
-        chrome::tab_bar(&self.metrics(), self.groups().len(), &self.caption(), self.tab_position, self.tab_scroll)
+        chrome::tab_bar(&self.metrics(), self.groups().len(), &self.caption(), self.tab_position, self.tab_list_w, self.tab_scroll)
     }
 
     /// Window edge under (x, y) when the app draws its own frame.
@@ -1440,7 +1446,7 @@ impl State {
             None => cfg.font_size,
         };
         let cell = self.cell_for(font_pt);
-        let grid = new_tab_grid(&self.renderer, cell, cfg, self.window.scale_factor());
+        let grid = new_tab_grid(&self.renderer, cell, cfg, self.window.scale_factor(), self.tab_list_w);
         let session = Session::spawn(cfg, grid, listener.clone(), cwd)
             .map_err(|e| format!("starting {}: {e}", if cfg.shell.is_empty() { "shell" } else { &cfg.shell }))?;
         let code_theme = if self.palette.dark { &cfg.code_theme_dark } else { &cfg.code_theme_light };
@@ -1490,7 +1496,7 @@ impl State {
         let weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
         let chat = self.group_chat_px(cfg, r.clone());
         let scale = self.window.scale_factor();
-        window_layout(&self.renderer, cfg, scale, chat, &weights, &mut l);
+        window_layout(&self.renderer, cfg, scale, self.tab_list_w, chat, &weights, &mut l);
         let fits = layout::can_split(&l, k, pane_gap(scale as f32), self.min_pane_px(cfg));
         self.layout = l;
         if !fits {
@@ -1879,7 +1885,7 @@ impl State {
             weights.clear();
             weights.extend(self.tabs[r.clone()].iter().map(|t| t.weight));
             let chat = self.group_chat_px(cfg, r.clone());
-            window_layout(&self.renderer, cfg, scale, chat, &weights, &mut self.layout);
+            window_layout(&self.renderer, cfg, scale, self.tab_list_w, chat, &weights, &mut self.layout);
             let cell = self.cell_for(self.tabs[r.start].font_pt);
           for i in r.clone() {
             let size = grid_for(cell, cfg, scale, self.layout.panes[i - r.start]);
@@ -1905,7 +1911,7 @@ impl State {
         let g = self.grid;
         let size = match self.tabs.get(self.active) {
             Some(tab) => tab.grid,
-            None => new_tab_grid(&self.renderer, self.renderer.cell(), cfg, scale),
+            None => new_tab_grid(&self.renderer, self.renderer.cell(), cfg, scale, self.tab_list_w),
         };
         self.relayout(cfg);
         if changed {
@@ -1938,7 +1944,7 @@ impl State {
             (self.group_chat_px(cfg, r.clone()), self.tabs[r].iter().map(|t| t.weight).collect())
         };
         let mut l = std::mem::take(&mut self.layout);
-        window_layout(&self.renderer, cfg, self.window.scale_factor(), chat, &weights, &mut l);
+        window_layout(&self.renderer, cfg, self.window.scale_factor(), self.tab_list_w, chat, &weights, &mut l);
         self.layout = l;
     }
 
@@ -2190,6 +2196,7 @@ impl State {
                 caption: self.caption(),
                 position: self.tab_position,
                 tab_scroll: self.tab_scroll,
+                list_width: self.tab_list_w,
                 title: &window_title,
                 maximized: self.window.is_maximized(),
                 titles: focused.iter().map(|&i| self.tabs[i].label.as_str()).collect(),
@@ -3549,6 +3556,21 @@ impl State {
             }
             return;
         }
+        if self.tab_list_drag {
+            self.tab_list_w = chrome::list_width_at(x, self.scale());
+            self.resize_grid(cfg);
+            self.set_cursor(CursorIcon::ColResize);
+            self.window.request_redraw();
+            return;
+        }
+        if matches!(self.overlay, Overlay::None) && self.tab_bar().edge.is_some_and(|e| e.contains(x, y)) {
+            if self.hover != Hover::None {
+                self.hover = Hover::None;
+                self.window.request_redraw();
+            }
+            self.set_cursor(CursorIcon::ColResize);
+            return;
+        }
         let hover = self.chrome_hover(cfg, x, y);
         if hover != self.hover {
             self.hover = hover;
@@ -3661,6 +3683,10 @@ impl State {
                     self.window.request_redraw();
                     return Some(Action::AiChatWidth(share));
                 }
+                if std::mem::take(&mut self.tab_list_drag) {
+                    self.window.request_redraw();
+                    return Some(Action::TabListWidth(self.tab_list_w));
+                }
                 if self.divider_drag.take().is_some() {
                     self.resize_grid(cfg);
                     self.window.request_redraw();
@@ -3740,6 +3766,10 @@ impl State {
 
         // Tab bar (or strip and tab list).
         let bar = self.tab_bar();
+        if pressed && button == WinitButton::Left && bar.edge.is_some_and(|e| e.contains(x, y)) {
+            self.tab_list_drag = true;
+            return None;
+        }
         if bar.contains(x, y) {
             if !pressed {
                 return None;
@@ -3748,6 +3778,16 @@ impl State {
                 (Hover::Minimize, WinitButton::Left) => self.window.set_minimized(true),
                 (Hover::Maximize, WinitButton::Left) => self.window.set_maximized(!self.window.is_maximized()),
                 (Hover::CloseWindow, WinitButton::Left) => return Some(Action::Quit),
+                // The empty part of the list: where the tabs go.
+                (Hover::None, WinitButton::Left | WinitButton::Right) if y >= bar.height => {
+                    self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
+                    self.window.request_redraw();
+                }
+                // The empty bar: a right click asks where the tabs go.
+                (Hover::None, WinitButton::Right) => {
+                    self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
+                    self.window.request_redraw();
+                }
                 (Hover::None, WinitButton::Left) if self.custom_title_bar && y < bar.height => {
                     // Empty bar: drag the window; double-click maximizes.
                     let now = Instant::now();

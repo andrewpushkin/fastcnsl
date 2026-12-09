@@ -291,8 +291,13 @@ something since you last looked at it, handy for a long build in the
 background. Ctrl+1 … Ctrl+9 jump to a tab.
 
 Tabs run along the top, or in a list down the left side: Options → General
-→ Tabs (`tab_position = "left"`). The list scrolls with the wheel when there
-are more tabs than fit.
+→ Tabs (`tab_position = "left"`), or click the empty part of the list
+(right-click the empty tab bar) and choose. Drag the list's right edge to
+make it wider or narrower. The list scrolls with the wheel when there are
+more tabs than fit.
+
+Ctrl+= and Ctrl+- zoom the font of the tab you are in, and Ctrl+Shift+Backspace
+puts it back; other tabs keep their size, and the tab bar stays as it is.
 
 ### Split panes
 
@@ -417,7 +422,7 @@ Panes: Cmd+D splits, Cmd+Shift+W closes a pane, Cmd+Alt+← / → moves the focu
 | Tab / Shift+Tab in search   | next / previous search box               |
 | Esc in search               | close search (all boxes)                 |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste                             |
-| Ctrl+= / Ctrl+- / Ctrl+Shift+Backspace | larger / smaller / default font |
+| Ctrl+= / Ctrl+- / Ctrl+Shift+Backspace | larger / smaller / default font (this tab) |
 | Ctrl+Shift+L                | cycle theme: system → dark → light       |
 | Shift+PgUp / PgDn / Home / End | scroll the scrollback                 |
 | Ctrl+Shift+B                | add / remove bookmark                    |
@@ -472,6 +477,7 @@ code_theme_light = "InspiredGitHub"
 bold_is_bright = false
 title_bar = "custom"             # "custom" (one row with the tabs) | "system" (OS title bar)
 tab_position = "top"             # "top" | "left" (a list down the left side)
+tab_list_width = 200.0           # width of that list (120–600); drag its edge to change it
 display_backend = "auto"         # Linux: "auto" | "wayland" | "x11" (restart to apply)
 antialiasing = "auto"            # "auto" | "subpixel" | "grayscale"
 minimum_contrast = 4.5           # text on coloured backgrounds: WCAG contrast ratio, 1 = off

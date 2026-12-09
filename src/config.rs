@@ -109,6 +109,9 @@ impl TitleBar {
     }
 }
 
+/// How narrow and how wide the tab list may be, in logical pixels.
+pub const TAB_LIST_WIDTHS: std::ops::RangeInclusive<f32> = 120.0..=600.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -150,6 +153,9 @@ pub struct Config {
     pub title_bar: TitleBar,
     /// "top" (tabs along the top) or "left" (a list down the left side).
     pub tab_position: TabPosition,
+    /// Width of the tab list down the left side, in logical pixels; set by
+    /// dragging its edge.
+    pub tab_list_width: f32,
     /// Linux only: "auto", "wayland" or "x11". Applies after a restart.
     pub display_backend: DisplayBackend,
     /// Text smoothing: "auto" (ClearType where Windows uses it, else
@@ -286,6 +292,7 @@ impl Default for Config {
             bold_is_bright: false,
             title_bar: TitleBar::Custom,
             tab_position: TabPosition::Top,
+            tab_list_width: 200.0,
             display_backend: DisplayBackend::Auto,
             antialiasing: Antialiasing::Auto,
             minimum_contrast: 4.5,
@@ -540,6 +547,7 @@ impl Config {
         self.padding = self.padding.clamp(0.0, 64.0);
         self.minimum_contrast = self.minimum_contrast.clamp(1.0, 21.0);
         self.memory_per_tab_mb = self.memory_per_tab_mb.clamp(64, 16384);
+        self.tab_list_width = self.tab_list_width.clamp(*TAB_LIST_WIDTHS.start(), *TAB_LIST_WIDTHS.end());
         self.ai = self.ai.sanitized();
         self
     }
@@ -652,6 +660,14 @@ mod tests {
         let cfg: Config = toml::from_str("scrollback = 5000\nfont_size = 20.0").unwrap();
         assert_eq!(cfg.font_size, 20.0);
         assert_eq!(cfg.memory_per_tab_mb, 500);
+    }
+
+    #[test]
+    fn tab_list_width_is_clamped() {
+        assert_eq!(Config::default().tab_list_width, 200.0);
+        let narrow = Config { tab_list_width: 10.0, ..Config::default() }.sanitized();
+        let wide = Config { tab_list_width: 9999.0, ..Config::default() }.sanitized();
+        assert_eq!((narrow.tab_list_width, wide.tab_list_width), (120.0, 600.0));
     }
 
     #[test]

@@ -4,6 +4,15 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
+## Unreleased
+
+- Ctrl+= and Ctrl+- zoom only the tab you are in (all of its panes);
+  other tabs keep their font size, and the tab bar no longer grows with it.
+- The tab list down the left side can be made wider or narrower by
+  dragging its right edge; the width is remembered.
+- Click the empty part of the tab list, or right-click the empty tab bar,
+  to put the tabs on top or on the left.
+
 ## 0.1.214 (2026-12-09)
 
 - **Split panes**: Ctrl+Shift+E (Cmd+D on macOS) opens a new shell to the

@@ -90,6 +90,8 @@ pub enum Action {
     AskAiInChat(u64),
     /// The chat panel's divider was dragged: its new share of the window.
     AiChatWidth(f32),
+    /// The tab list was dragged to this width (logical pixels).
+    TabListWidth(f32),
     /// The one-time question before sending terminal text: go on or not.
     AiConfirm(bool),
     /// Options → AI: the provider, its key from the clipboard, removing
@@ -170,6 +172,8 @@ pub struct TabBar {
     pub minimize: Option<Rect>,
     pub maximize: Option<Rect>,
     pub close: Option<Rect>,
+    /// The tab list's right edge, where it is dragged wider or narrower.
+    pub edge: Option<Rect>,
 }
 
 impl TabBar {
@@ -179,9 +183,11 @@ impl TabBar {
     }
 }
 
-/// Width of the tab list down the left side.
-pub fn tab_list_width(m: &Metrics) -> f32 {
-    m.px(200.0)
+/// The tab list's width in logical pixels for a drag of its edge to
+/// window x `x`, within `config::TAB_LIST_WIDTHS`.
+pub fn list_width_at(x: f32, scale: f32) -> f32 {
+    let r = crate::config::TAB_LIST_WIDTHS;
+    (x / scale).round().clamp(*r.start(), *r.end())
 }
 
 /// The first row the tab list shows, from the one shown now (`scroll`),
@@ -210,7 +216,8 @@ fn caption_button_width(m: &Metrics) -> f32 {
 /// The tab bar for `count` tabs: along the top, or a strip with the menu
 /// and window buttons over a list of tabs down the left side whose first
 /// row shows tab `scroll`.
-pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPosition, scroll: usize) -> TabBar {
+/// `list_w` is the tab list's width in logical pixels (left only).
+pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPosition, list_w: f32, scroll: usize) -> TabBar {
     let h = tab_bar_height(m);
     let button = h;
     let (mut right, mut minimize, mut maximize, mut close) = (m.width, None, None, None);
@@ -223,7 +230,7 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
     }
     let menu = Rect { x: right - button, y: 0.0, w: button, h };
     if position == TabPosition::Left {
-        let w = tab_list_width(m);
+        let w = m.px(list_w);
         let list = Rect { x: 0.0, y: h, w, h: (m.height - h).max(0.0) };
         let row = |k: usize| Rect { x: 0.0, y: h + (k as f32 - scroll as f32) * h, w, h };
         let tabs = (0..count)
@@ -236,7 +243,9 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
             })
             .collect();
         let plus = if count < scroll { Rect::default() } else { Rect { w: button, ..row(count) } };
-        return TabBar { height: h, list: Some(list), tabs, plus, menu, minimize, maximize, close };
+        let grab = m.px(4.0);
+        let edge = Some(Rect { x: w - grab, y: h, w: 2.0 * grab, h: list.h });
+        return TabBar { height: h, list: Some(list), tabs, plus, menu, minimize, maximize, close, edge };
     }
     let gap = m.px(4.0);
     let left = caption.left_inset + gap;
@@ -254,7 +263,7 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         })
         .collect();
     let plus = Rect { x: left + count as f32 * tab_w, y: 0.0, w: button, h };
-    TabBar { height: h, list: None, tabs, plus, menu, minimize, maximize, close }
+    TabBar { height: h, list: None, tabs, plus, menu, minimize, maximize, close, edge: None }
 }
 
 /// Which window edge or corner (x, y) is on, for resizing a window without
@@ -391,6 +400,14 @@ impl Menu {
             MenuItem::new(toggle, Action::ToggleBookmark(line)),
         ];
         Self { items, x, y, align_right: false, hover: None }.with_hints(keys)
+    }
+
+    /// The menu of a click on the empty part of the tab bar or list: where
+    /// the tabs go; the place they are in now is greyed.
+    pub fn tab_position(x: f32, y: f32, current: TabPosition) -> Self {
+        let item = |label, pos| MenuItem::new(label, Action::TabPosition(pos)).enabled(pos != current);
+        let items = vec![MenuItem::caption("Tabs", String::new()), MenuItem::separator(), item("Tabs on top", TabPosition::Top), item("Tabs on the left", TabPosition::Left)];
+        Self { items, x, y, align_right: false, hover: None }
     }
 
     /// The right-click menu of tab `index`, headed by its `title`; `logging`
@@ -1481,7 +1498,7 @@ mod tests {
     fn left_tabs_are_rows_under_the_strip() {
         let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
         let bar = tab_bar_height(&m);
-        let t = tab_bar(&m, 3, &Caption::NONE, TabPosition::Left, 0);
+        let t = tab_bar(&m, 3, &Caption::NONE, TabPosition::Left, 200.0, 0);
         assert_eq!(t.height, bar);
         assert_eq!(t.list, Some(Rect { x: 0.0, y: bar, w: 200.0, h: 600.0 - bar }));
         assert_eq!((t.tabs[1].rect.y, t.tabs[1].rect.w, t.tabs[1].rect.h), (2.0 * bar, 200.0, bar));
@@ -1491,10 +1508,36 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_list_is_as_wide_as_asked_and_its_edge_can_be_grabbed() {
+        let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
+        let t = tab_bar(&m, 3, &Caption::NONE, TabPosition::Left, 300.0, 0);
+        assert_eq!((t.list.unwrap().w, t.tabs[0].rect.w), (300.0, 300.0));
+        let edge = t.edge.unwrap();
+        assert!(edge.contains(300.0, 200.0) && edge.contains(298.0, 200.0) && !edge.contains(290.0, 200.0));
+        assert!(tab_bar(&m, 3, &Caption::NONE, TabPosition::Top, 300.0, 0).edge.is_none());
+    }
+
+    #[test]
+    fn list_width_follows_the_pointer_within_limits() {
+        assert_eq!(list_width_at(250.0, 1.0), 250.0);
+        assert_eq!(list_width_at(1000.0, 2.0), 500.0, "logical pixels");
+        assert_eq!(list_width_at(10.0, 1.0), 120.0);
+        assert_eq!(list_width_at(5000.0, 1.0), 600.0);
+    }
+
+    #[test]
+    fn tab_position_menu_offers_top_and_left() {
+        let menu = Menu::tab_position(10.0, 10.0, TabPosition::Left);
+        let item = |pos| menu.items.iter().find(|i| i.action == Some(Action::TabPosition(pos))).unwrap();
+        assert!(item(TabPosition::Top).enabled);
+        assert!(!item(TabPosition::Left).enabled, "the current one is greyed");
+    }
+
+    #[test]
     fn rows_scrolled_away_cannot_be_hit() {
         let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
         let bar = tab_bar_height(&m);
-        let t = tab_bar(&m, 30, &Caption::NONE, TabPosition::Left, 5);
+        let t = tab_bar(&m, 30, &Caption::NONE, TabPosition::Left, 200.0, 5);
         assert_eq!(t.tabs[5].rect.y, bar, "the first row shown is tab 6");
         assert!(!t.tabs.iter().take(5).any(|s| s.rect.contains(10.0, bar / 2.0) || s.rect.contains(10.0, bar + 1.0)));
     }
@@ -1503,7 +1546,7 @@ mod tests {
     fn left_mode_keeps_menu_and_buttons_in_the_strip() {
         let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
         let cap = Caption { buttons: true, left_inset: 0.0 };
-        let t = tab_bar(&m, 3, &cap, TabPosition::Left, 0);
+        let t = tab_bar(&m, 3, &cap, TabPosition::Left, 200.0, 0);
         let close = t.close.unwrap();
         assert_eq!((t.menu.y, close.x + close.w), (0.0, 1000.0));
         assert_eq!(t.menu.x + t.menu.w, t.minimize.unwrap().x);
@@ -1520,7 +1563,7 @@ mod tests {
 
     #[test]
     fn tab_bar_fits_window() {
-        let t = tab_bar(&m(), 30, &Caption::NONE, TabPosition::Top, 0);
+        let t = tab_bar(&m(), 30, &Caption::NONE, TabPosition::Top, 200.0, 0);
         let last = t.tabs.last().unwrap().rect;
         assert!(last.x + last.w <= t.menu.x);
         assert!(t.menu.x + t.menu.w <= 1000.0);
@@ -1559,7 +1602,7 @@ mod tests {
 
     #[test]
     fn tab_close_buttons_sit_inside_their_tabs() {
-        let t = tab_bar(&m(), 3, &Caption::NONE, TabPosition::Top, 0);
+        let t = tab_bar(&m(), 3, &Caption::NONE, TabPosition::Top, 200.0, 0);
         for slot in &t.tabs {
             let (r, c) = (slot.rect, slot.close);
             assert!(c.x >= r.x && c.x + c.w <= r.x + r.w && c.y >= r.y && c.y + c.h <= r.y + r.h);
@@ -1574,19 +1617,19 @@ mod tests {
     #[test]
     fn window_controls_sit_right_of_the_menu_button() {
         let cap = Caption { buttons: true, left_inset: 0.0 };
-        let t = tab_bar(&m(), 4, &cap, TabPosition::Top, 0);
+        let t = tab_bar(&m(), 4, &cap, TabPosition::Top, 200.0, 0);
         let (min, max, close) = (t.minimize.unwrap(), t.maximize.unwrap(), t.close.unwrap());
         assert_eq!(close.x + close.w, 1000.0, "close at the right edge");
         assert!(min.x + min.w <= max.x && max.x + max.w <= close.x);
         assert!(t.menu.x + t.menu.w <= min.x, "⋮ before the window buttons");
         assert!(t.plus.x + t.plus.w < t.menu.x, "free strip to drag the window");
-        assert!(tab_bar(&m(), 4, &Caption::NONE, TabPosition::Top, 0).close.is_none());
+        assert!(tab_bar(&m(), 4, &Caption::NONE, TabPosition::Top, 200.0, 0).close.is_none());
     }
 
     #[test]
     fn macos_inset_moves_tabs_right() {
         let cap = Caption { buttons: false, left_inset: 78.0 };
-        let t = tab_bar(&m(), 2, &cap, TabPosition::Top, 0);
+        let t = tab_bar(&m(), 2, &cap, TabPosition::Top, 200.0, 0);
         assert!(t.tabs[0].rect.x >= 78.0);
         assert!(t.close.is_none());
     }
