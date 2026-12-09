@@ -290,6 +290,21 @@ last program run in it (`Tab 1: vim`). A bell on a tab means it printed
 something since you last looked at it, handy for a long build in the
 background. Ctrl+1 … Ctrl+9 jump to a tab.
 
+Tabs run along the top, or in a list down the left side: Options → General
+→ Tabs (`tab_position = "left"`). The list scrolls with the wheel when there
+are more tabs than fit.
+
+### Split panes
+
+**Ctrl+Shift+E** splits the focused pane: a new shell opens to its right,
+in the same folder on Linux, and the two share the old pane's width. Each
+pane has its own shell, scrollback and search; the tab is labelled after
+the pane you last used. Click a pane, or press **Ctrl+Shift+← / →**, to
+move the focus; drag the line between two panes to resize them. Panes stay
+at least 20 columns wide. **Ctrl+Shift+Q** closes the focused pane, and the
+pane on its left takes its width; when a pane's shell exits, the same
+happens. Close tab closes all of its panes.
+
 A tab's scrollback has no limit: it keeps everything the tab printed while
 the tab is open. Each tab keeps up to 500 MB of its text in memory
 (`memory_per_tab_mb`) and older lines in a temporary file in the cache
@@ -385,12 +400,15 @@ the bar to move the window, double-click it to maximize.
 
 On macOS, use Cmd where the table says Ctrl+Shift (for example Cmd+T for a
 new tab), Cmd+1 … Cmd+0 for tabs, and Cmd+Shift+0 to reset the font size.
+Panes: Cmd+D splits, Cmd+Shift+W closes a pane, Cmd+Alt+← / → moves the focus.
 
 | Keys                        | Action                                   |
 |-----------------------------|------------------------------------------|
 | Ctrl+Shift+T / Ctrl+Shift+W | new tab / close tab                      |
 | Ctrl+Tab, Ctrl+PgDn         | next tab (with Shift, or PgUp: previous) |
 | Ctrl+1 … Ctrl+9, Ctrl+0     | go to tab 1 … 9, tab 10                  |
+| Ctrl+Shift+E / Ctrl+Shift+Q | split pane / close pane                  |
+| Ctrl+Shift+← / →            | focus the pane on the left / right       |
 | Ctrl+Shift+,                | Options                                  |
 | Ctrl+Shift+F                | open or focus search                     |
 | Enter / Shift+Enter, F3     | previous (older) / next match            |
@@ -453,6 +471,7 @@ code_theme_dark = "base16-ocean.dark"
 code_theme_light = "InspiredGitHub"
 bold_is_bright = false
 title_bar = "custom"             # "custom" (one row with the tabs) | "system" (OS title bar)
+tab_position = "top"             # "top" | "left" (a list down the left side)
 display_backend = "auto"         # Linux: "auto" | "wayland" | "x11" (restart to apply)
 antialiasing = "auto"            # "auto" | "subpixel" | "grayscale"
 minimum_contrast = 4.5           # text on coloured backgrounds: WCAG contrast ratio, 1 = off

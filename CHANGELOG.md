@@ -4,6 +4,18 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
+## Unreleased
+
+- **Split panes**: Ctrl+Shift+E (Cmd+D on macOS) opens a new shell to the
+  right of the focused one, in the same tab and, on Linux, the same folder.
+  Click a pane or press Ctrl+Shift+← / → to move between them, drag the line
+  between two panes to resize them, and Ctrl+Shift+Q closes one. Also in the
+  ⋮ and right-click menus.
+- **Tabs down the left side**: Options → General → Tabs → Left (or
+  `tab_position = "left"`) shows the tabs as a list beside the terminal,
+  with the window title above it.
+- Bug fixes.
+
 ## 0.1.197 (2026-11-20)
 
 - Middle-click pastes the selected text at the prompt; with nothing
