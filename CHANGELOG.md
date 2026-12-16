@@ -4,7 +4,7 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
-## Unreleased
+## 0.1.223 (2026-12-17)
 
 - New Options window: pages in a sidebar with a search box, switches,
   drop-down lists and number fields, and a reset button for each setting.
