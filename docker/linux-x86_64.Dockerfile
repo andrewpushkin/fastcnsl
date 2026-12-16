@@ -1,17 +1,24 @@
 # Linux x86-64 release image: builds the .deb, the .rpm and the AppImage.
 #
 # Debian bullseye (glibc 2.31) so the binary runs on older distributions
-# too (Ubuntu 20.04+, Debian 11+, Fedora 32+). winit, wgpu and the
-# clipboard load X11/Wayland/Vulkan libraries at runtime with dlopen, so
-# nothing beyond glibc is linked.
+# too (Ubuntu 20.04+, Debian 11+, Fedora 32+). GPUI links libxcb and
+# libxkbcommon(-x11); Wayland, Vulkan/GL and the clipboard's libraries are
+# loaded at runtime with dlopen. There is no rust:*-bullseye image for the
+# Rust GPUI needs, so rustup adds it to the last one there is.
 
 FROM rust:1.91-bullseye
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
+        pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libx11-dev \
         file squashfs-tools desktop-file-utils \
     && rm -rf /var/lib/apt/lists/*
+
+# rust-version in Cargo.toml.
+ARG RUST_VERSION=1.100.0
+RUN rustup toolchain install "$RUST_VERSION" --profile minimal \
+    && rustup default "$RUST_VERSION" \
+    && chmod -R a+w "$RUSTUP_HOME" "$CARGO_HOME"
 
 RUN cargo install cargo-deb --version 3.8.0 --locked \
     && cargo install cargo-generate-rpm --version 0.21.1 --locked

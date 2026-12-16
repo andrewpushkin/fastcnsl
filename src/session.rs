@@ -24,12 +24,12 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{self, Term};
 use alacritty_terminal::tty;
-use winit::event_loop::EventLoopProxy;
+use crate::proxy::EventLoopProxy;
 
 use crate::config::Config;
 use crate::history::{self, Budget, History};
 
-/// Events delivered to the winit event loop from other threads.
+/// Events delivered to the window from other threads.
 #[derive(Debug, Clone)]
 pub enum UserEvent {
     /// An event from the terminal of the tab with this id.
@@ -45,7 +45,7 @@ pub enum UserEvent {
     /// An answer from the AI provider (see `crate::ai`).
     Ai(crate::ai::AiEvent),
     /// The operating system switched between dark (true) and light mode.
-    /// Only sent on Linux; elsewhere winit reports theme changes itself.
+    /// Only sent on Linux; elsewhere GPUI reports theme changes itself.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     OsTheme(bool),
 }

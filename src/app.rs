@@ -13,18 +13,16 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Theme, UserAttentionType, Window, WindowId};
+use crate::platform::event::{ElementState, Ime, KeyEvent, MouseButton as WindowButton, MouseScrollDelta, WindowEvent};
+use crate::platform::keyboard::{Key, ModifiersState, NamedKey};
+use crate::platform::window::{ActiveEventLoop, CursorIcon, Window};
+use crate::proxy::EventLoopProxy;
 
 use crate::ai::{self, AiEvent};
 use crate::chat_ui::{self, ChatPanel};
 use crate::chrome::{self, Action, BookmarkMenu, Caption, Menu, Metrics, OptionsPage, OptionsState, Panel};
 use crate::groups;
-use crate::config::{Config, ConfigWatcher, GpuBackend, Setting, TabPosition, ThemeMode};
+use crate::config::{Config, ConfigWatcher, GpuBackend, TabPosition, ThemeMode};
 use crate::detect;
 use crate::highlight::{self, CodeHighlighter};
 use crate::history::scroll::Scroller;
@@ -43,7 +41,6 @@ use crate::theme::{self, Palette};
 use crate::ui::{self, Fade, Scrollbar, SearchHit};
 use crate::view::{self, ChromeView, Hover, View};
 
-const TITLE: &str = "fastcnsl";
 const INITIAL_COLS: u32 = 100;
 const INITIAL_LINES: u32 = 30;
 const CONFIG_POLL: Duration = Duration::from_secs(1);
@@ -73,52 +70,12 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     state: Option<State>,
     next_poll: Instant,
-    pub error: Option<String>,
+    /// Why the app could not start; read by `main` after the window closes.
+    pub error: Arc<std::sync::Mutex<Option<String>>>,
     /// Name and command of the first tab (from `fastcnsl new-tab`).
     first_tab: (Option<String>, Vec<String>),
     /// Listens for `fastcnsl new-tab/close-tab/quit`.
     _remote: Option<remote::Server>,
-    /// Graphics API from `--gpu`, for this run only.
-    gpu_override: Option<GpuBackend>,
-}
-
-/// Shows the window, drawn already. On Windows without the system's open
-/// animation: it fades the window in, and for that moment whatever is
-/// behind it (a browser, say) shows through the dark terminal. Minimizing
-/// and maximizing still animate.
-fn show_window(window: &Window) {
-    #[cfg(windows)]
-    set_transitions(window, false);
-    window.set_visible(true);
-    #[cfg(windows)]
-    set_transitions(window, true);
-}
-
-/// Turns the window's DWM transitions (open, close, minimize, maximize
-/// animations) on or off.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-fn set_transitions(window: &Window, on: bool) {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
-    use windows::core::BOOL;
-    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
-    let disabled = BOOL::from(!on);
-    // SAFETY: `hwnd` is this window's live handle, and the attribute takes
-    // one BOOL, read from `disabled` during the call.
-    let r = unsafe {
-        DwmSetWindowAttribute(
-            HWND(h.hwnd.get() as *mut _),
-            DWMWA_TRANSITIONS_FORCEDISABLED,
-            &disabled as *const BOOL as *const _,
-            std::mem::size_of::<BOOL>() as u32,
-        )
-    };
-    if let Err(e) = r {
-        log::debug!("DWM transitions: {e}");
-    }
 }
 
 /// Whether output at `now` is still shells repainting after the resize at
@@ -498,8 +455,8 @@ fn grok_account() -> Option<String> {
     ai::grok::GrokLogin::path().map(|p| ai::grok::GrokLogin::load(&p)).filter(|l| l.signed_in()).map(|l| l.email)
 }
 
-struct State {
-    window: Arc<Window>,
+pub struct State {
+    window: Window,
     renderer: Renderer,
     proxy: EventLoopProxy<UserEvent>,
     tabs: Vec<Tab>,
@@ -545,12 +502,9 @@ struct State {
     startup: String,
     /// The page the Options panel shows.
     options_page: OptionsPage,
-    /// Options → Font: the installed monospace families (read when the
-    /// page opens) and the first one its list shows.
+    /// Options → Font: the installed monospace families (read when
+    /// Options opens).
     font_families: std::sync::Arc<[String]>,
-    font_scroll: usize,
-    /// Graphics API asked for at startup (it changes only on a restart).
-    gpu_started: GpuBackend,
     frames: FrameStats,
     /// Keyboard shortcuts in effect.
     keymap: Keymap,
@@ -601,7 +555,6 @@ struct State {
     /// shows, the line about the last request, and the model-list and
     /// Test requests being waited for.
     ai_models: std::sync::Arc<[String]>,
-    ai_scroll: usize,
     ai_status: String,
     ai_models_job: Option<u64>,
     ai_test_job: Option<u64>,
@@ -698,6 +651,11 @@ impl App {
         first_tab: (Option<String>, Vec<String>),
         gpu_override: Option<GpuBackend>,
     ) -> Self {
+        // GPUI picks the graphics API itself (DirectX on Windows, Metal on
+        // macOS, Vulkan or OpenGL on Linux).
+        if gpu_override.is_some() || cfg.gpu != GpuBackend::Auto {
+            log::info!("the graphics API setting is ignored: the system's own is used");
+        }
         let remote = remote::serve(proxy.clone());
         Self {
             cfg,
@@ -705,83 +663,75 @@ impl App {
             proxy,
             state: None,
             next_poll: Instant::now() + CONFIG_POLL,
-            error: None,
+            error: Arc::default(),
             first_tab,
             _remote: remote,
-            gpu_override,
         }
     }
 
-    fn create(&mut self, el: &ActiveEventLoop) -> Result<State, String> {
-        let attrs = Window::default_attributes()
-            .with_title(TITLE)
-            .with_inner_size(winit::dpi::LogicalSize::new(960.0, 600.0));
-        // Windows paints a new window white until the first frame arrives;
-        // keep it hidden until then (see `resumed`).
-        #[cfg(windows)]
-        let attrs = attrs.with_visible(false);
-        // The icon build.rs embeds (resource 1). winit registers its window
-        // class without one, so the taskbar and Alt+Tab would show a blank one.
-        #[cfg(windows)]
-        let attrs = {
-            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            use winit::window::Icon;
-            attrs.with_window_icon(Icon::from_resource(1, None).ok()).with_taskbar_icon(Icon::from_resource(1, None).ok())
-        };
-        // App id / WM_CLASS, matching StartupWMClass in the .desktop file.
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "fastcnsl", "fastcnsl");
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, "fastcnsl", "fastcnsl");
-        // Window buttons in the tab bar: no OS frame on Windows/Linux; on
-        // macOS the native traffic lights float over the tab bar instead.
-        let custom = self.cfg.title_bar.is_custom();
-        #[cfg(not(target_os = "macos"))]
-        let attrs = attrs.with_decorations(!custom);
-        #[cfg(target_os = "macos")]
-        let attrs = if custom {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
-        } else {
-            attrs
-        };
-        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
-        window.set_ime_allowed(true);
+    /// The window's first size in logical pixels: a comfortable grid in
+    /// the terminal font at scale 1 (sizes in logical pixels then scale
+    /// with the window).
+    pub fn initial_size(&self, text: Option<Arc<gpui_kit::TextSystem>>) -> (f32, f32) {
+        let cfg = &self.cfg;
+        let renderer = Renderer::new(text, &cfg.font_family, font_px(cfg.font_size, 1.0), cfg.line_height, false);
+        let cell = renderer.cell();
+        let pad = padding_px(cfg, 1.0);
+        let sb = ui::scrollbar_width(1.0);
+        let bar = chrome::tab_bar_height(&Metrics { width: 0.0, height: 0.0, scale: 1.0, cw: cell.width, ch: cell.height });
+        (
+            (INITIAL_COLS as f32 * cell.width + 2.0 * pad + gutter_px(cfg, cell.width, pad) + sb).ceil(),
+            (INITIAL_LINES as f32 * cell.height + 2.0 * pad + bar).ceil(),
+        )
+    }
+
+    /// Where `main` finds why the app could not start.
+    pub fn error_slot(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        self.error.clone()
+    }
+
+    /// Whether the app draws its own title bar.
+    pub fn custom_title_bar(&self) -> bool {
+        self.cfg.title_bar.is_custom()
+    }
+
+    /// The settings in effect.
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    /// The window's state, once the window is open.
+    pub fn state(&self) -> Option<&State> {
+        self.state.as_ref()
+    }
+
+    pub fn state_mut(&mut self) -> Option<&mut State> {
+        self.state.as_mut()
+    }
+
+    /// Sets up the tabs for the window just opened; `window` has its size,
+    /// scale and theme.
+    pub fn create(&mut self, text: Option<Arc<gpui_kit::TextSystem>>, window: Window) -> Result<State, String> {
         window.set_cursor(CursorIcon::Text);
         let scale = window.scale_factor();
+        let custom = self.cfg.title_bar.is_custom();
 
         let cfg = &self.cfg;
-        let mut renderer = pollster::block_on(Renderer::new(
-            window.clone(),
-            el.owned_display_handle(),
+        let mut renderer = Renderer::new(
+            text,
             &cfg.font_family,
             font_px(cfg.font_size, scale),
             cfg.line_height,
             cfg.antialiasing.subpixel(crate::render::system_subpixel()),
-            self.gpu_override.unwrap_or(cfg.gpu),
-        ))?;
-        renderer.glyphs.set_ui_font(ui_font_px(scale));
-
-        // Size the window to a comfortable grid now that the cell is known.
-        let cell = renderer.cell();
-        let pad = padding_px(cfg, scale as f32);
-        let sb = ui::scrollbar_width(scale as f32);
-        let bar = chrome::tab_bar_height(&Metrics { width: 0.0, height: 0.0, scale: scale as f32, cw: cell.width, ch: cell.height });
-        let want = PhysicalSize::new(
-            (INITIAL_COLS as f32 * cell.width + 2.0 * pad + gutter_px(cfg, cell.width, pad) + sb).ceil() as u32,
-            (INITIAL_LINES as f32 * cell.height + 2.0 * pad + bar).ceil() as u32,
         );
-        let _ = window.request_inner_size(want);
-        // Where the new size applies at once (Windows), draw the first
-        // frame at it rather than at the creation size.
-        let now = window.inner_size();
-        let mut renderer = renderer;
-        renderer.resize(now.width, now.height);
+        renderer.glyphs.set_ui_font(ui_font_px(scale));
+        let (w, h) = window.inner_size();
+        renderer.resize(w, h);
 
-        // Linux desktops (and WSL) are asked directly: winit can't see their
-        // setting. Windows and macOS report it through winit.
+        // Linux desktops (and WSL) are asked directly: GPUI can't see their
+        // setting everywhere. Windows and macOS report it through GPUI.
         let detected = if cfg!(target_os = "linux") { theme::detect_os_dark() } else { None };
-        let os_dark = detected.or(window.theme().map(|t| t == Theme::Dark)).unwrap_or(true);
+        let os_dark = detected.or(window.theme_dark()).unwrap_or(true);
         theme::spawn_os_theme_watcher(self.proxy.clone(), Some(os_dark));
         let palette = Palette::for_mode(cfg.theme, os_dark);
 
@@ -824,8 +774,6 @@ impl App {
             startup: String::new(),
             options_page: OptionsPage::General,
             font_families: Vec::new().into(),
-            font_scroll: 0,
-            gpu_started: self.gpu_override.unwrap_or(cfg.gpu),
             frames: FrameStats::new(),
             panel_offset: (0.0, 0.0),
             panel_drag: None,
@@ -849,7 +797,6 @@ impl App {
             next_ai_job: 0,
             ai_keys: ai::Keys::path().map(|p| ai::Keys::load(&p)).unwrap_or_default(),
             ai_models: Vec::new().into(),
-            ai_scroll: 0,
             ai_status: String::new(),
             ai_models_job: None,
             ai_test_job: None,
@@ -909,19 +856,19 @@ impl App {
         if old.shell != cfg.shell || old.shell_args != cfg.shell_args {
             log::info!("shell change applies to new tabs");
         }
-        let custom = cfg.title_bar.is_custom();
-        if custom != st.custom_title_bar {
-            if cfg!(target_os = "macos") {
-                log::info!("title bar change applies after a restart on macOS");
-            } else {
-                st.custom_title_bar = custom;
-                st.window.set_decorations(!custom);
-            }
+        if cfg.title_bar.is_custom() != st.custom_title_bar {
+            log::info!("title bar change applies after a restart");
         }
         st.window.request_redraw();
     }
 
     /// Changes settings from the UI: applies them and saves the file.
+    /// Changes settings from the Options window: applies them and saves
+    /// the file.
+    pub fn change_config_boxed(&mut self, change: Box<dyn FnOnce(&mut Config)>) {
+        self.change_config(change);
+    }
+
     fn change_config(&mut self, change: impl FnOnce(&mut Config)) {
         let mut new = self.cfg.clone();
         change(&mut new);
@@ -933,7 +880,7 @@ impl App {
     }
 
     /// The settings and the window's state, while the app runs. After
-    /// `exit()` winit still delivers the events queued, and with the last
+    /// `exit()` the window may still deliver events queued, and with the last
     /// tab closed there is nothing to handle them for (`tab()` would panic).
     fn live(&mut self, el: &ActiveEventLoop) -> Option<(&Config, &mut State)> {
         if el.exiting() {
@@ -942,15 +889,11 @@ impl App {
         Some((&self.cfg, self.state.as_mut()?))
     }
 
-    fn perform(&mut self, el: &ActiveEventLoop, action: Action) {
+    pub fn perform(&mut self, el: &ActiveEventLoop, action: Action) {
         let Some(st) = self.state.as_mut() else { return };
         let confirming = if let Overlay::AiConfirm(at) = st.overlay { Some(at) } else { None };
         if !matches!(
             action,
-            Action::FontBigger
-                | Action::FontSmaller
-                | Action::FontFamily(_)
-                | Action::LineHeight(_)
                 | Action::BoldIsBright(_)
                 | Action::Antialiasing(_)
                 | Action::CodeHighlight(_)
@@ -958,12 +901,12 @@ impl App {
                 | Action::LogNewTabs(_)
                 | Action::LogTimestamps(_)
                 | Action::Theme(_)
-                | Action::OptionsPage(_)
-                | Action::Gpu(_)
+                | Action::TabPosition(_)
+                | Action::OpenSettingsFile
+                | Action::OpenLogFolder
                 | Action::Rebind(_)
                 | Action::ResetKey(_)
                 | Action::ResetKeys
-                | Action::ResetSetting(_)
                 | Action::ApplyKeys
                 | Action::AiProvider(_)
                 | Action::AiPasteKey
@@ -1018,26 +961,6 @@ impl App {
                 term.selection = Some(sel);
             }),
             Action::Theme(mode) => self.change_config(|c| c.theme = mode),
-            Action::FontBigger => {
-                let size = (self.cfg.font_size + 1.0).min(96.0);
-                self.change_config(|c| c.font_size = size);
-            }
-            Action::FontSmaller => {
-                let size = (self.cfg.font_size - 1.0).max(4.0);
-                self.change_config(|c| c.font_size = size);
-            }
-            Action::FontFamily(i) => {
-                let Some(name) = st.font_families.get(i).cloned() else { return };
-                self.change_config(|c| c.font_family = name);
-                if let Some(st) = self.state.as_mut() {
-                    st.reveal_font(&self.cfg, i);
-                }
-            }
-            Action::LineHeight(taller) => {
-                let tenths = (self.cfg.line_height * 10.0).round() + if taller { 1.0 } else { -1.0 };
-                let height = (tenths / 10.0).clamp(0.8, 3.0);
-                self.change_config(|c| c.line_height = height);
-            }
             Action::BoldIsBright(on) => self.change_config(|c| c.bold_is_bright = on),
             Action::Antialiasing(aa) => self.change_config(|c| c.antialiasing = aa),
             Action::CodeHighlight(on) => self.change_config(|c| c.code_highlight = on),
@@ -1074,7 +997,6 @@ impl App {
             Action::ToggleBookmark(line) => st.tab_mut().lines.toggle_bookmark(line),
             Action::PreviousBookmark => st.jump_to_bookmark(false),
             Action::NextBookmark => st.jump_to_bookmark(true),
-            Action::Gpu(gpu) => self.change_config(|c| c.gpu = gpu),
             Action::Rebind(cmd) => st.capturing = if st.capturing == Some(cmd) { None } else { Some(cmd) },
             Action::ResetKey(cmd) => {
                 st.capturing = None;
@@ -1085,7 +1007,6 @@ impl App {
                 st.capturing = None;
                 self.change_config(|c| c.keys.clear());
             }
-            Action::ResetSetting(setting) => self.change_config(|c| setting.reset(c)),
             Action::ApplyKeys => {
                 if let Some(keys) = st.pending_keys.take() {
                     self.change_config(|c| c.keys = keys);
@@ -1096,6 +1017,9 @@ impl App {
                 st.options_page = OptionsPage::General;
                 st.panel_offset = (0.0, 0.0);
                 st.capturing = None;
+                // The Options window lists the fonts and the AI's models.
+                st.open_font_page();
+                st.load_ai_models(&self.cfg);
             }
             Action::About => {
                 st.overlay = Overlay::About;
@@ -1138,16 +1062,6 @@ impl App {
                 self.change_config(|c| c.ai.panel_width = share);
                 if let Some(st) = self.state.as_mut() {
                     st.resize_grid(&self.cfg);
-                }
-            }
-            Action::OptionsPage(page) => {
-                st.options_page = page;
-                st.capturing = None;
-                if page == OptionsPage::Font {
-                    st.open_font_page(&self.cfg);
-                }
-                if page == OptionsPage::Ai {
-                    st.load_ai_models(&self.cfg);
                 }
             }
             Action::AiProvider(p) => {
@@ -1269,11 +1183,11 @@ fn cell_at(pos: (f32, f32), top: f32, pad: f32, gutter: f32, cell: (f32, f32), g
 }
 
 /// The button as reported to programs; None for the extra buttons.
-fn mouse_button(b: WinitButton) -> Option<MouseButton> {
+fn mouse_button(b: WindowButton) -> Option<MouseButton> {
     Some(match b {
-        WinitButton::Left => MouseButton::Left,
-        WinitButton::Middle => MouseButton::Middle,
-        WinitButton::Right => MouseButton::Right,
+        WindowButton::Left => MouseButton::Left,
+        WindowButton::Middle => MouseButton::Middle,
+        WindowButton::Right => MouseButton::Right,
         _ => return None,
     })
 }
@@ -1353,6 +1267,76 @@ fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64, list_
 }
 
 impl State {
+    /// The Options window is open, at this page.
+    pub fn options_page(&self) -> Option<OptionsPage> {
+        matches!(self.overlay, Overlay::Options).then_some(self.options_page)
+    }
+
+    /// Options → shortcuts waits for keys to bind.
+    pub fn capturing_keys(&self) -> bool {
+        self.capturing.is_some()
+    }
+
+    /// The colours are a dark theme's.
+    pub fn dark(&self) -> bool {
+        self.palette.dark
+    }
+
+    /// Text is drawn with ClearType-style coverage per colour channel.
+    pub fn subpixel_text(&self) -> bool {
+        self.renderer.subpixel
+    }
+
+    /// The window as the app sees it.
+    pub fn window_shim(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn renderer_mut(&mut self) -> &mut Renderer {
+        &mut self.renderer
+    }
+
+    /// The parts of the title bar strip (along the top) with nothing on
+    /// them, where dragging moves the window.
+    pub fn caption_gaps(&self) -> Vec<ui::Rect> {
+        let bar = self.tab_bar();
+        let m = self.metrics();
+        let mut taken: Vec<(f32, f32)> = bar
+            .tabs
+            .iter()
+            .map(|t| t.rect)
+            .chain([bar.plus, bar.menu])
+            .chain([bar.minimize, bar.maximize, bar.close].into_iter().flatten())
+            .filter(|r| r.y < bar.height && r.w > 0.0)
+            .map(|r| (r.x, r.x + r.w))
+            .collect();
+        taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut gaps = Vec::new();
+        let mut x = 0.0f32;
+        for (a, b) in taken {
+            if a > x + 1.0 {
+                gaps.push(ui::Rect { x, y: 0.0, w: a - x, h: bar.height });
+            }
+            x = x.max(b);
+        }
+        if m.width > x + 1.0 {
+            gaps.push(ui::Rect { x, y: 0.0, w: m.width - x, h: bar.height });
+        }
+        gaps
+    }
+
+    /// Where the text cursor is (x, y, width, height in physical pixels),
+    /// for an input method's window.
+    pub fn ime_cursor(&self, cfg: &Config) -> (f32, f32, f32, f32) {
+        let cell = self.renderer.cell();
+        let pane = self.pane();
+        let point = self.tab().session.term.lock().grid().cursor.point;
+        let pad = padding_px(cfg, self.scale());
+        let x = pane.x + pad + gutter_px(cfg, cell.width, pad) + point.column.0 as f32 * cell.width;
+        let y = self.top() + pad + point.line.0.max(0) as f32 * cell.height;
+        (x, y, cell.width, cell.height)
+    }
+
     fn scale(&self) -> f32 {
         self.window.scale_factor() as f32
     }
@@ -1390,12 +1374,12 @@ impl State {
         }
     }
 
-    fn tab_bar(&self) -> chrome::TabBar {
+    pub fn tab_bar(&self) -> chrome::TabBar {
         chrome::tab_bar(&self.metrics(), self.groups().len(), &self.caption(), self.tab_position, self.tab_list_w, self.tab_scroll)
     }
 
     /// Window edge under (x, y) when the app draws its own frame.
-    fn resize_edge(&self, x: f32, y: f32) -> Option<winit::window::ResizeDirection> {
+    fn resize_edge(&self, x: f32, y: f32) -> Option<crate::platform::window::ResizeDirection> {
         if !self.caption().buttons || self.window.is_maximized() {
             return None;
         }
@@ -2010,37 +1994,23 @@ impl State {
 
     fn reload_font(&mut self, cfg: &Config) {
         let px = font_px(self.font_pt, self.window.scale_factor());
-        let hinted = crate::render::glyphs::hinted(self.window.scale_factor());
-        self.renderer.glyphs.set_font(&cfg.font_family, px, cfg.line_height, hinted);
+        self.renderer.glyphs.set_font(&cfg.font_family, px, cfg.line_height);
         self.renderer.glyphs.set_bar_font(&cfg.font_family, font_px(cfg.font_size, self.window.scale_factor()), cfg.line_height);
         self.renderer.glyphs.set_ui_font(ui_font_px(self.window.scale_factor()));
         self.resize_grid(cfg);
     }
 
-    /// Options → Font opens: reads the installed families and scrolls the
-    /// list to the one in use, a few rows from the top.
-    fn open_font_page(&mut self, cfg: &Config) {
+    /// Options opens: reads the installed monospace families.
+    fn open_font_page(&mut self) {
         self.font_families = self.renderer.glyphs.monospace_families().into();
-        let i = self.options_state(cfg).font_index().unwrap_or(0);
-        self.font_scroll = i.saturating_sub(3);
     }
 
-    /// Scrolls the font list so family `i` is in view.
-    fn reveal_font(&mut self, cfg: &Config, i: usize) {
-        if let Some(list) = self.panel(cfg).and_then(|p| p.list) {
-            self.font_scroll = list.revealing(i);
-        }
-    }
-
-    fn options_state(&self, cfg: &Config) -> OptionsState {
+    pub fn options_state(&self, cfg: &Config) -> OptionsState {
         OptionsState {
-            page: self.options_page,
             theme: self.theme_mode,
             font_size: cfg.font_size,
             font_family: cfg.font_family.clone(),
             code_highlight: cfg.code_highlight,
-            gpu: cfg.gpu,
-            gpu_pending: cfg.gpu != self.gpu_started,
             keys: self.keymap.clone(),
             capturing: self.capturing,
             line_numbers: cfg.line_numbers,
@@ -2049,19 +2019,16 @@ impl State {
             log_new_tabs: cfg.log_new_tabs,
             log_timestamps: cfg.log_timestamps,
             font_families: self.font_families.clone(),
-            font_scroll: self.font_scroll,
             font_in_use: self.renderer.glyphs.family().to_owned(),
             line_height: cfg.line_height,
             bold_is_bright: cfg.bold_is_bright,
             antialiasing: cfg.antialiasing,
-            changed: Setting::changed(cfg),
             ai_provider: cfg.ai.provider,
             ai_key: self.ai_keys.in_file(cfg.ai.provider).map(ai::keys::mask),
             ai_key_env: self.ai_keys.in_env(cfg.ai.provider).and(cfg.ai.provider.env_var()),
             ai_model: cfg.ai.model_or_default(),
             ai_base_url: cfg.ai.base_url.clone(),
             ai_models: self.ai_models.clone(),
-            ai_scroll: self.ai_scroll,
             ai_status: self.ai_status.clone(),
             ai_account: match cfg.ai.provider {
                 ai::Provider::OpenAi => self.ai_account.clone(),
@@ -2090,7 +2057,6 @@ impl State {
         let ui = self.renderer.ui_cell();
         let m = Metrics { cw: ui.width, ch: ui.height, ..self.metrics() };
         match self.overlay {
-            Overlay::Options => Some(chrome::options_panel(&m, &self.options_state(cfg), self.panel_offset)),
             Overlay::About => {
                 let path = Config::path().map(|p| p.display().to_string()).unwrap_or_default();
                 Some(chrome::about_panel(&m, &self.renderer.gpu, &self.startup, &path, self.panel_offset))
@@ -2691,13 +2657,13 @@ impl State {
     }
 
     /// A press on the chat panel; false when it was elsewhere.
-    fn on_chat_press(&mut self, cfg: &Config, button: WinitButton) -> bool {
+    fn on_chat_press(&mut self, cfg: &Config, button: WindowButton) -> bool {
         let (x, y) = self.mouse;
         let Some(l) = self.chat_layout(cfg) else { return false };
         if !(l.area.contains(x, y) || l.divider.contains(x, y)) {
             return false;
         }
-        if button != WinitButton::Left {
+        if button != WindowButton::Left {
             return true;
         }
         let hit = l.hit(x, y);
@@ -2860,7 +2826,6 @@ impl State {
                     }
                     Err(e) => self.ai_status = e.to_string(),
                 }
-                self.ai_scroll = self.ai_models.iter().position(|m| m == &self.ai_model_shown).unwrap_or(0).saturating_sub(3);
                 self.window.request_redraw();
             }
             AiEvent::DeviceCode { job, code, page } => {
@@ -3264,26 +3229,6 @@ impl State {
                 self.pending_keys = Some(table);
                 return Some(Action::ApplyKeys);
             }
-            Overlay::Options if self.options_page == OptionsPage::Font => {
-                // ↑ ↓ pick the previous or next font; Esc and Enter close.
-                let down = match event.logical_key {
-                    Key::Named(NamedKey::ArrowUp) => false,
-                    Key::Named(NamedKey::ArrowDown) => true,
-                    Key::Named(NamedKey::Escape | NamedKey::Enter) => {
-                        self.overlay = Overlay::None;
-                        self.window.request_redraw();
-                        return None;
-                    }
-                    _ => return None,
-                };
-                let len = self.font_families.len();
-                let next = match self.options_state(cfg).font_index() {
-                    Some(i) if down => (i + 1).min(len.saturating_sub(1)),
-                    Some(i) => i.saturating_sub(1),
-                    None => 0,
-                };
-                return (len > 0).then_some(Action::FontFamily(next));
-            }
             Overlay::AiWelcome => {
                 return matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Escape)).then_some(Action::AiWelcomeDone);
             }
@@ -3668,7 +3613,7 @@ impl State {
     }
 
     /// Handles a click; returns an action for the app to perform.
-    fn on_mouse_button(&mut self, cfg: &Config, state: ElementState, button: WinitButton) -> Option<Action> {
+    fn on_mouse_button(&mut self, cfg: &Config, state: ElementState, button: WindowButton) -> Option<Action> {
         let m = self.metrics();
         let (x, y) = self.mouse;
         let pressed = state == ElementState::Pressed;
@@ -3677,7 +3622,7 @@ impl State {
         // got to since: the tab bar, a menu, a panel. Otherwise the drag
         // or selection would go on without a button held.
         if !pressed {
-            if button == WinitButton::Left {
+            if button == WindowButton::Left {
                 self.selecting = false;
                 if let Some(share) = self.chat_drag.take() {
                     self.window.request_redraw();
@@ -3723,7 +3668,7 @@ impl State {
             let on_menu_button = self.tab_bar().menu.contains(x, y);
             self.overlay = Overlay::None;
             self.window.request_redraw();
-            if picked.is_none() && !on_menu_button && !l.rect.contains(x, y) && button == WinitButton::Right {
+            if picked.is_none() && !on_menu_button && !l.rect.contains(x, y) && button == WindowButton::Right {
                 // Right-click elsewhere reopens the menu of what is there.
                 self.overlay = Overlay::Menu(match self.chrome_hover(cfg, x, y) {
                     Hover::Tab(i) | Hover::TabClose(i) => self.tab_menu(x, y, i),
@@ -3737,7 +3682,7 @@ impl State {
         }
         // Panels are modal.
         if let Some(panel) = self.panel(cfg) {
-            if pressed && button == WinitButton::Left {
+            if pressed && button == WindowButton::Left {
                 if let Some(a) = panel.hit(x, y) {
                     return Some(a);
                 }
@@ -3755,18 +3700,16 @@ impl State {
 
         // Window edges, when the app draws its own frame.
         if pressed
-            && button == WinitButton::Left
+            && button == WindowButton::Left
             && let Some(dir) = self.resize_edge(x, y)
         {
-            if let Err(e) = self.window.drag_resize_window(dir) {
-                log::warn!("resize: {e}");
-            }
+            self.window.drag_resize_window(dir);
             return None;
         }
 
         // Tab bar (or strip and tab list).
         let bar = self.tab_bar();
-        if pressed && button == WinitButton::Left && bar.edge.is_some_and(|e| e.contains(x, y)) {
+        if pressed && button == WindowButton::Left && bar.edge.is_some_and(|e| e.contains(x, y)) {
             self.tab_list_drag = true;
             return None;
         }
@@ -3775,20 +3718,20 @@ impl State {
                 return None;
             }
             match (self.chrome_hover(cfg, x, y), button) {
-                (Hover::Minimize, WinitButton::Left) => self.window.set_minimized(true),
-                (Hover::Maximize, WinitButton::Left) => self.window.set_maximized(!self.window.is_maximized()),
-                (Hover::CloseWindow, WinitButton::Left) => return Some(Action::Quit),
+                (Hover::Minimize, WindowButton::Left) => self.window.set_minimized(true),
+                (Hover::Maximize, WindowButton::Left) => self.window.set_maximized(!self.window.is_maximized()),
+                (Hover::CloseWindow, WindowButton::Left) => return Some(Action::Quit),
                 // The empty part of the list: where the tabs go.
-                (Hover::None, WinitButton::Left | WinitButton::Right) if y >= bar.height => {
+                (Hover::None, WindowButton::Left | WindowButton::Right) if y >= bar.height => {
                     self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
                     self.window.request_redraw();
                 }
                 // The empty bar: a right click asks where the tabs go.
-                (Hover::None, WinitButton::Right) => {
+                (Hover::None, WindowButton::Right) => {
                     self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
                     self.window.request_redraw();
                 }
-                (Hover::None, WinitButton::Left) if self.custom_title_bar && y < bar.height => {
+                (Hover::None, WindowButton::Left) if self.custom_title_bar && y < bar.height => {
                     // Empty bar: drag the window; double-click maximizes.
                     let now = Instant::now();
                     if self.last_bar_click.is_some_and(|t| now - t < MULTI_CLICK) {
@@ -3796,24 +3739,22 @@ impl State {
                         self.window.set_maximized(!self.window.is_maximized());
                     } else {
                         self.last_bar_click = Some(now);
-                        if let Err(e) = self.window.drag_window() {
-                            log::warn!("move window: {e}");
-                        }
+                        self.window.drag_window();
                     }
                 }
-                (Hover::MenuButton, WinitButton::Left) => {
+                (Hover::MenuButton, WindowButton::Left) => {
                     let bar = self.tab_bar();
                     let sel = self.has_selection();
                     self.overlay = Overlay::Menu(Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.groups().len(), &self.keymap));
                     self.window.request_redraw();
                 }
-                (Hover::Plus, WinitButton::Left) => return Some(Action::NewTab),
-                (Hover::TabClose(g), WinitButton::Left) | (Hover::Tab(g) | Hover::TabClose(g), WinitButton::Middle) => {
+                (Hover::Plus, WindowButton::Left) => return Some(Action::NewTab),
+                (Hover::TabClose(g), WindowButton::Left) | (Hover::Tab(g) | Hover::TabClose(g), WindowButton::Middle) => {
                     self.select_group(g);
                     return Some(Action::CloseTab);
                 }
-                (Hover::Tab(g), WinitButton::Left) => self.select_group(g),
-                (Hover::Tab(i) | Hover::TabClose(i), WinitButton::Right) => {
+                (Hover::Tab(g), WindowButton::Left) => self.select_group(g),
+                (Hover::Tab(i) | Hover::TabClose(i), WindowButton::Right) => {
                     self.overlay = Overlay::Menu(self.tab_menu(x, y, i));
                     self.window.request_redraw();
                 }
@@ -3826,7 +3767,7 @@ impl State {
             return None;
         }
         if pressed
-            && button == WinitButton::Left
+            && button == WindowButton::Left
             && let Some(i) = self.divider_at(x, y)
         {
             self.divider_drag = Some(i);
@@ -3840,7 +3781,7 @@ impl State {
             self.tab_mut().chat.focused = false;
             self.select_tab(i);
         }
-        if pressed && button == WinitButton::Left {
+        if pressed && button == WindowButton::Left {
             // A click in the terminal gives it the keyboard.
             self.tab_mut().chat.focused = false;
         }
@@ -3850,7 +3791,7 @@ impl State {
         let pane = self.pane();
         // The scrollbar, search bars and gutter are laid out in the pane.
         let lx = x - pane.x;
-        if pressed && button == WinitButton::Left {
+        if pressed && button == WindowButton::Left {
             let tab = &mut self.tabs[self.active];
             if tab.search.open {
                 let s = &mut tab.search;
@@ -3896,7 +3837,7 @@ impl State {
         }
         // The gutter: a menu for the command beside the click.
         if pressed
-            && button == WinitButton::Left
+            && button == WindowButton::Left
             && self.in_gutter(cfg, lx)
             && let Some((line, marked)) = self.bookmark_menu(cfg).target
         {
@@ -3923,7 +3864,7 @@ impl State {
         }
 
         match (button, pressed) {
-            (WinitButton::Left, true) => {
+            (WindowButton::Left, true) => {
                 let now = Instant::now();
                 let repeat = self.last_click.is_some_and(|(t, p)| now - t < MULTI_CLICK && p == point);
                 self.click_count = if repeat { self.click_count % 3 + 1 } else { 1 };
@@ -3948,19 +3889,19 @@ impl State {
                 self.selecting = link.is_none();
                 self.tab_mut().search.blur();
             }
-            (WinitButton::Left, false) => {
+            (WindowButton::Left, false) => {
                 self.selecting = false;
                 if term.selection.as_ref().is_some_and(Selection::is_empty) {
                     term.selection = None;
                 }
             }
-            (WinitButton::Right, true) => {
+            (WindowButton::Right, true) => {
                 let sel = term.selection.as_ref().is_some_and(|s| !s.is_empty());
                 drop(live);
                 let marks = self.bookmark_menu(cfg);
                 self.overlay = Overlay::Menu(Menu::context(x, y, sel, marks, &self.keymap));
             }
-            (WinitButton::Middle, true) => {
+            (WindowButton::Middle, true) => {
                 drop(live);
                 self.paste_selection();
             }
@@ -3984,23 +3925,6 @@ impl State {
         }
         self.wheel_accum -= whole as f32;
         Some(whole)
-    }
-
-    /// The wheel over the Options panel scrolls its list (Font page).
-    fn wheel_panel_list(&mut self, cfg: &Config, delta: MouseScrollDelta) {
-        let Some(list) = self.panel(cfg).and_then(|p| p.list) else { return };
-        let Some(whole) = self.wheel_lines(delta) else { return };
-        let first = list.scrolled(-i64::from(whole));
-        if first != list.first {
-            if self.options_page == OptionsPage::Ai {
-                self.ai_scroll = first;
-            } else {
-                self.font_scroll = first;
-            }
-            // The rows moved under the pointer.
-            self.hover = self.chrome_hover(cfg, self.mouse.0, self.mouse.1);
-            self.window.request_redraw();
-        }
     }
 
     /// The wheel over the tab list scrolls it.
@@ -4030,10 +3954,6 @@ impl State {
     }
 
     fn on_wheel(&mut self, cfg: &Config, delta: MouseScrollDelta) {
-        if matches!(self.overlay, Overlay::Options) {
-            self.wheel_panel_list(cfg, delta);
-            return;
-        }
         if !matches!(self.overlay, Overlay::None) {
             return;
         }
@@ -4150,7 +4070,7 @@ impl State {
             TermEvent::TextAreaSizeRequest(format) => self.tabs[i].session.write(format(self.tabs[i].grid).into_bytes()),
             TermEvent::Bell => {
                 if !self.focused {
-                    self.window.request_user_attention(Some(UserAttentionType::Informational));
+                    self.window.request_user_attention();
                 }
             }
             TermEvent::Exit | TermEvent::ChildExit(_) => return self.close_tab(cfg, i),
@@ -4160,31 +4080,40 @@ impl State {
     }
 }
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
+/// The events of the window and of other threads, as the host (see
+/// `host.rs`) delivers them.
+impl App {
+    /// The window has opened: sets up its tabs. On an error the app exits.
+    pub fn resumed(&mut self, el: &ActiveEventLoop, text: Option<Arc<gpui_kit::TextSystem>>, window: Window) {
         if self.state.is_some() {
             return;
         }
-        match self.create(el) {
-            Ok(mut st) => {
+        match self.create(text, window) {
+            Ok(st) => {
                 crate::WINDOW_UP.store(true, std::sync::atomic::Ordering::Relaxed);
-                // Draw the first frame before showing the window, so it
-                // never appears blank.
-                st.redraw(&self.cfg);
-                show_window(&st.window);
-                let total = crate::STARTED.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
-                st.startup = format!("{total} ms ({})", st.renderer.startup);
-                log::info!("first frame after {}", st.startup);
+                st.update_window_title();
+                st.window.request_redraw();
                 self.state = Some(st);
             }
             Err(e) => {
-                self.error = Some(e);
+                *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                 el.exit();
             }
         }
     }
 
-    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+    /// The first frame is on screen: notes the startup time.
+    pub fn first_frame(&mut self) {
+        if let Some(st) = self.state.as_mut()
+            && st.startup.is_empty()
+        {
+            let total = crate::STARTED.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+            st.startup = format!("{total} ms ({})", st.renderer.startup);
+            log::info!("first frame after {}", st.startup);
+        }
+    }
+
+    pub fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         let Some((cfg, st)) = self.live(el) else {
             // The command line still gets its answer (see `remote::handle`).
             if let UserEvent::Remote(_, reply) = event {
@@ -4235,7 +4164,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    pub fn window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
         let Some((cfg, st)) = self.live(el) else { return };
         let action = match event {
             WindowEvent::CloseRequested => {
@@ -4246,19 +4175,19 @@ impl ApplicationHandler<UserEvent> for App {
                 st.redraw(cfg);
                 None
             }
-            WindowEvent::Resized(size) => {
-                st.renderer.resize(size.width, size.height);
+            WindowEvent::Resized((w, h)) => {
+                st.renderer.resize(w, h);
                 st.resize_grid(cfg);
                 st.window.request_redraw();
                 None
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged => {
                 st.reload_font(cfg);
                 st.window.request_redraw();
                 None
             }
-            WindowEvent::ThemeChanged(t) => {
-                st.os_dark = t == Theme::Dark;
+            WindowEvent::ThemeChanged(dark) => {
+                st.os_dark = dark;
                 st.apply_palette(cfg);
                 st.window.request_redraw();
                 None
@@ -4276,7 +4205,7 @@ impl ApplicationHandler<UserEvent> for App {
                 None
             }
             WindowEvent::ModifiersChanged(m) => {
-                st.mods = m.state();
+                st.mods = m;
                 None
             }
             WindowEvent::KeyboardInput { event, .. } => st.on_key(cfg, event),
@@ -4290,6 +4219,12 @@ impl ApplicationHandler<UserEvent> for App {
                     st.window.request_redraw();
                 } else if matches!(st.overlay, Overlay::None) {
                     st.stop_autopilot(st.active, "you typed in the terminal");
+                    // Typing goes back to the live terminal, at the bottom.
+                    let tab = &mut st.tabs[st.active];
+                    let mut live = tab.session.term.lock();
+                    tab.scroller.go_bottom(&mut live);
+                    live.selection = None;
+                    drop(live);
                     st.write(text.into_bytes());
                 }
                 None
@@ -4298,7 +4233,7 @@ impl ApplicationHandler<UserEvent> for App {
                 st.on_mouse_move(cfg, position.x as f32, position.y as f32);
                 None
             }
-            WindowEvent::CursorLeft { .. } => {
+            WindowEvent::CursorLeft => {
                 st.scrollbar.hover = false;
                 st.search_hover = false;
                 st.hover = Hover::None;
@@ -4306,18 +4241,17 @@ impl ApplicationHandler<UserEvent> for App {
                 None
             }
             WindowEvent::MouseInput { state, button, .. } => st.on_mouse_button(cfg, state, button),
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta } => {
                 st.on_wheel(cfg, delta);
                 None
             }
-            _ => None,
         };
         if let Some(action) = action {
             self.perform(el, action);
         }
     }
 
-    fn exiting(&mut self, _el: &ActiveEventLoop) {
+    pub fn exiting(&mut self) {
         // Finish every log with the line its cursor is on.
         if let Some(st) = self.state.as_mut() {
             for i in 0..st.tabs.len() {
@@ -4330,9 +4264,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+    /// Between events: reloads the settings file if it changed, and says
+    /// when to be called again.
+    pub fn about_to_wait(&mut self, el: &ActiveEventLoop) -> Instant {
         if el.exiting() {
-            return;
+            return Instant::now() + CONFIG_POLL;
         }
         let now = Instant::now();
         if now >= self.next_poll {
@@ -4352,7 +4288,7 @@ impl ApplicationHandler<UserEvent> for App {
                 deadline = deadline.min(t);
             }
         }
-        el.set_control_flow(ControlFlow::WaitUntil(deadline));
+        deadline
     }
 }
 

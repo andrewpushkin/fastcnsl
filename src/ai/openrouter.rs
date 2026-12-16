@@ -149,7 +149,7 @@ pub fn sign_in_with(
 
 /// Signs in on a thread of its own; `AiEvent::SignedIn` when done (with
 /// no email: OpenRouter gives only the key).
-pub fn sign_in(job: u64, proxy: winit::event_loop::EventLoopProxy<crate::session::UserEvent>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+pub fn sign_in(job: u64, proxy: crate::proxy::EventLoopProxy<crate::session::UserEvent>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let _ = std::thread::Builder::new().name("ai-login".into()).spawn(move || {
         let result = (|| {
             let keys = super::Keys::path().ok_or_else(|| AiError::Login("no settings folder to keep the key in".into()))?;

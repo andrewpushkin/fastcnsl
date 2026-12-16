@@ -1,6 +1,6 @@
 //! fastcnsl: a fast, GPU-accelerated terminal.
-// Denied rather than forbidden so that render::freetype can call FreeType
-// and Windows builds can read the system's ClearType settings.
+// Denied rather than forbidden so that Windows builds can read the
+// system's ClearType settings and attach to the parent console.
 #![deny(unsafe_code)]
 // No console window behind the terminal on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -14,12 +14,16 @@ mod detect;
 mod groups;
 mod highlight;
 mod history;
+mod host;
 mod input;
 mod layout;
 mod lines;
 mod links;
 mod logging;
 mod open;
+mod options;
+mod platform;
+mod proxy;
 mod remote;
 mod render;
 mod search;
@@ -35,8 +39,6 @@ mod vendor_vte_tests;
 mod view;
 #[cfg(windows)]
 mod wsl;
-
-use winit::event_loop::EventLoop;
 
 /// Version shown to users: 0.1.<commits on main>, set by the build
 /// (scripts/get_version.sh through the Makefile or CI), else Cargo's version.
@@ -78,8 +80,8 @@ pub fn grid_width(c: char) -> usize {
     unicode_width::UnicodeWidthChar::width(c).unwrap_or(1).max(1)
 }
 
-/// winit's X11 backend loads libxkbcommon-x11 at startup and panics if it
-/// is missing; check first so a missing library doesn't crash the app.
+/// The X11 backend needs libxkbcommon-x11; check first so a missing
+/// library doesn't stop the app.
 #[cfg(target_os = "linux")]
 fn x11_keyboard_library_installed() -> bool {
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("LD_LIBRARY_PATH")
@@ -146,7 +148,6 @@ fn main() {
             run_command(inv)
         }
     };
-    render::glyphs::preload_fonts();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     highlight::preload();
 
@@ -160,39 +161,22 @@ fn main() {
     });
 
     let cfg = config::Config::load_or_create();
-    let mut builder = EventLoop::<session::UserEvent>::with_user_event();
     #[cfg(target_os = "linux")]
-    {
+    let backend = {
         use config::DisplayBackend;
-        use winit::platform::wayland::EventLoopBuilderExtWayland;
-        use winit::platform::x11::EventLoopBuilderExtX11;
         let x11_libs = x11_keyboard_library_installed();
         if cfg.display_backend == DisplayBackend::X11 && !x11_libs {
             log::warn!("display_backend = \"x11\" needs libxkbcommon-x11 (e.g. sudo apt install libxkbcommon-x11-0); using the default");
         }
-        match cfg.display_backend.resolve(x11_libs) {
-            Some(DisplayBackend::X11) => {
-                builder.with_x11();
-            }
-            Some(DisplayBackend::Wayland) => {
-                builder.with_wayland();
-            }
-            _ => {}
-        }
-    }
-    let event_loop = match builder.build() {
-        Ok(el) => el,
-        Err(e) => {
-            eprintln!("fastcnsl: cannot open a window: {e}");
-            std::process::exit(1);
-        }
+        cfg.display_backend.resolve(x11_libs)
     };
-    let mut app = app::App::new(cfg, event_loop.create_proxy(), first_tab, parsed.gpu);
-    if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("fastcnsl: {e}");
-        std::process::exit(1);
-    }
-    if let Some(e) = app.error {
+    #[cfg(not(target_os = "linux"))]
+    let backend = None;
+    let (proxy, events) = proxy::channel();
+    let app = app::App::new(cfg, proxy, first_tab, parsed.gpu);
+    let error = app.error_slot();
+    host::run(app, events, backend);
+    if let Some(e) = error.lock().unwrap_or_else(|e| e.into_inner()).take() {
         eprintln!("fastcnsl: {e}");
         std::process::exit(1);
     }

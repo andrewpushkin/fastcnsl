@@ -1,4 +1,4 @@
-//! Keyboard and mouse encoding: winit events → bytes for the shell.
+//! Keyboard and mouse encoding: window events → bytes for the shell.
 //!
 //! Fixed sequences are `&'static [u8]` and are sent as `Cow::Borrowed`,
 //! so ordinary keys (Enter, arrows, Ctrl+C...) never allocate.
@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use alacritty_terminal::term::TermMode;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use crate::platform::keyboard::{Key, ModifiersState, NamedKey};
 
 pub type Bytes = Cow<'static, [u8]>;
 

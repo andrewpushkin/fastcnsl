@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use winit::event::KeyEvent;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use crate::platform::event::KeyEvent;
+use crate::platform::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::chrome::Action;
 
@@ -275,14 +275,12 @@ impl Combo {
         let key = match key {
             Key::Character(c) => c.to_lowercase(),
             Key::Named(n) => NAMED.iter().find(|(k, _)| k == n)?.1.to_owned(),
-            _ => return None,
         };
         Some(Combo { ctrl: mods.control_key(), shift: mods.shift_key(), alt: mods.alt_key(), logo: mods.super_key(), key })
     }
 
     /// The combo of a key event.
     pub fn from_event(event: &KeyEvent, mods: ModifiersState) -> Option<Combo> {
-        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         Combo::from_key(&event.key_without_modifiers(), mods)
     }
 

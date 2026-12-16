@@ -1,7 +1,7 @@
 //! Command-line control of a running fastcnsl:
 //!
 //! ```text
-//! fastcnsl [--gpu API]
+//! fastcnsl
 //! fastcnsl [--pid N] new-tab [NAME] [-- COMMAND ARGS...]
 //! fastcnsl [--pid N] close-tab [NAME | NUMBER]
 //! fastcnsl [--pid N] quit
@@ -21,7 +21,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use winit::event_loop::EventLoopProxy;
+use crate::proxy::EventLoopProxy;
 
 use crate::config::GpuBackend;
 use crate::session::UserEvent;
@@ -64,9 +64,7 @@ impl Args {
 }
 
 pub const USAGE: &str = "usage:
-  fastcnsl [--gpu API]                           start the terminal; API: auto,
-                                                   directx, vulkan, opengl, metal,
-                                                   software (this run only)
+  fastcnsl                                       start the terminal
   fastcnsl [--pid N] new-tab [NAME] [-- COMMAND ARGS...]
   fastcnsl [--pid N] close-tab [NAME | NUMBER]   (default: the active tab)
   fastcnsl [--pid N] quit
@@ -300,7 +298,7 @@ pub fn send(pid: Option<u32>, command: &Command) -> Result<Reply, SendError> {
             .collect(),
     };
     // Newest first.
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
     for (_, file) in candidates {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let Some(instance) = Instance::parse(&text) else { continue };

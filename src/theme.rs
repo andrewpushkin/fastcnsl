@@ -216,7 +216,7 @@ impl Palette {
 
 /// Reads the OS light/dark setting where the windowing system doesn't
 /// report it: Linux (X11, Wayland) and WSL. Windows and macOS report it
-/// through winit, including live changes.
+/// through GPUI, including live changes.
 ///
 /// Order: `GTK_THEME` override, WSL (the Windows setting, via reg.exe), the
 /// freedesktop appearance portal (GNOME, KDE, and others), gsettings, KDE's
@@ -248,9 +248,9 @@ pub fn is_wsl() -> bool {
 }
 
 /// On Linux, polls the OS setting every 2 s on a background thread and
-/// sends `UserEvent::OsTheme` when it changes. Elsewhere winit reports
+/// sends `UserEvent::OsTheme` when it changes. Elsewhere GPUI reports
 /// changes itself, so this does nothing.
-pub fn spawn_os_theme_watcher(proxy: winit::event_loop::EventLoopProxy<crate::session::UserEvent>, initial: Option<bool>) {
+pub fn spawn_os_theme_watcher(proxy: crate::proxy::EventLoopProxy<crate::session::UserEvent>, initial: Option<bool>) {
     #[cfg(target_os = "linux")]
     std::thread::Builder::new()
         .name("os-theme".into())

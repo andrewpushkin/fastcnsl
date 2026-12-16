@@ -2,28 +2,28 @@
 name = "fastcnsl"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100"
 description = "Fast GPU-accelerated terminal with Notepad++-style search highlighting and automatic code highlighting"
 license = "MIT"
 repository = "https://github.com/andrewpushkin/fastcnsl"
 authors = ["Andrei Pushkin <andrew.pushkin@gmail.com>"]
 categories = ["command-line-utilities"]
-keywords = ["terminal", "gpu", "wgpu", "terminal-emulator"]
+keywords = ["terminal", "gpu", "gpui", "terminal-emulator"]
 
 [dependencies]
 alacritty_terminal = "0.26.0"
+# Events from other threads (terminal output, the AI) to the window.
+async-channel = "2"
 # Text only: the default "image-data" feature brings in an image-decoding stack.
 arboard = { version = "3.7.0", default-features = false }
-bytemuck = { version = "1.25.2", features = ["derive"] }
-cosmic-text = "0.19.0"
 dirs = "7.0.0"
 # No regex filters or colours; timestamps come from jiff, already a dependency.
 env_logger = { version = "0.11.11", default-features = false, features = ["humantime"] }
-etagere = "0.3.0"
+# The window, input and drawing (GPUI), and the Options window's controls.
+gpui-kit = "1.0.0"
 # Local time for log file names and timestamps.
 jiff = "0.2.39"
 log = "0.4.35"
-pollster = "1.0.1"
 # Searching the history that left the grid, with the rules alacritty_terminal's search uses.
 regex-automata = "0.4.18"
 # Compresses history chunks (pure Rust): logs shrink 2.5-4 times at ~900 MB/s.
@@ -42,11 +42,6 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # URL-safe base64. Both are already built for ureq's TLS.
 ring = "0.17.14"
 base64 = "0.22.1"
-wgpu = "30.0.1"
-winit = "0.30.13"
-# Glyphs rasterised by FreeType on every platform, as wezterm does; built
-# from its bundled C sources (no PNG: colour emoji are drawn by swash).
-freetype-sys-nopng = { version = "0.24.0", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 # Event types in alacritty_terminal's PTY traits, for the WSL pipe PTY.
@@ -68,11 +63,11 @@ license-file = ["LICENSE", "0"]
 section = "x11"
 priority = "optional"
 extended-description = """\
-GPU-accelerated terminal emulator (wgpu). Highlights every search match \
+GPU-accelerated terminal emulator (GPUI). Highlights every search match \
 like Notepad++, detects source code printed by cat/head/tail/bat and \
 colours it, follows the system light/dark theme, and hot-reloads its \
 settings file."""
-depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libvulkan1 | libegl1"
+depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1 | libegl1"
 recommends = "fonts-dejavu-core | fonts-jetbrains-mono"
 assets = [
     ["target/release/fastcnsl", "usr/bin/", "755"],
@@ -90,12 +85,13 @@ assets = [
     { source = "LICENSE", dest = "/usr/share/licenses/fastcnsl/LICENSE", mode = "644", doc = true },
 ]
 
-# The same libraries as the .deb's depends. They are loaded with dlopen, so
-# the automatic glibc requirements don't include them. Named by soname
-# because package names differ between Fedora and openSUSE.
+# The same libraries as the .deb's depends: X11 keyboard and XCB (linked),
+# Vulkan or EGL (loaded with dlopen, so no automatic requirement covers it).
+# Named by soname because package names differ between Fedora and openSUSE.
 [package.metadata.generate-rpm.requires]
 "libxkbcommon.so.0()(64bit)" = "*"
 "libxkbcommon-x11.so.0()(64bit)" = "*"
+"libxcb.so.1()(64bit)" = "*"
 "(libvulkan.so.1()(64bit) or libEGL.so.1()(64bit))" = ""
 
 [package.metadata.generate-rpm.recommends]

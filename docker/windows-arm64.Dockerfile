@@ -1,7 +1,7 @@
 # Windows ARM64 release image (Snapdragon / Surface Pro X / Windows on
 # Arm VMs). Cross-compiles with llvm-mingw for aarch64-pc-windows-gnullvm.
 
-FROM rust:1.91-bookworm
+FROM rust:1.100-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

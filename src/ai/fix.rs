@@ -1,7 +1,7 @@
 //! Fix: ask the model for the corrected form of the last command.
 
 use serde_json::json;
-use winit::event_loop::EventLoopProxy;
+use crate::proxy::EventLoopProxy;
 
 use super::client::Client;
 use super::wire::{Reply, Request, Tool, ToolCall, assistant_turn, tool_results, user_message};

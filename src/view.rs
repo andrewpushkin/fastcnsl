@@ -538,8 +538,6 @@ fn draw_panel(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, panel: &Panel, ho
             TextStyle::Title => pal.foreground,
             TextStyle::Normal => pal.ui_fg,
             TextStyle::Dim => pal.ui_dim,
-            TextStyle::Key => pal.ansi[3],
-            TextStyle::Warn => pal.ansi[3].readable_on(pal.ui_bg, 4.5),
         };
         // Clip text that would run past the panel's right edge.
         let room = ((rc.x + rc.w - line.x) / m.cw).floor().max(0.0) as usize;
@@ -995,8 +993,7 @@ fn draw_search_box(p: &mut Painter<'_>, v: &View<'_>, g: &ui::SearchGeometry, i:
 mod tests {
     use crate::shortcuts::Keymap;
     use super::*;
-    use crate::chrome::{OptionsState, about_panel, options_panel};
-    use crate::config::ThemeMode;
+    use crate::chrome::{about_panel, ai_confirm_panel};
     use crate::render::testing::Canvas;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::term::Config as TermConfig;
@@ -1422,6 +1419,7 @@ mod tests {
         assert!(coloured >= 10, "keywords and literals coloured, got {coloured}");
     }
 
+
     #[test]
     fn tab_bar_menu_and_panels_draw_on_their_layers() {
         let Some(mut c) = Canvas::new() else { return };
@@ -1437,16 +1435,13 @@ mod tests {
         assert!(c.glyph_count(Layer::OverlayText) > 20, "menu labels");
 
         let m = Metrics { width: 900.0, height: 700.0, scale: 1.0, cw: 8.0, ch: 17.0 };
-        let opts = options_panel(&m, &OptionsState { page: crate::chrome::OptionsPage::General, theme: ThemeMode::System, font_size: 11.0, font_family: "X".into(), code_highlight: true, gpu: crate::config::GpuBackend::Auto, gpu_pending: false, keys: Keymap::default(), capturing: None, ..OptionsState::default() }, (0.0, 0.0));
         let about = about_panel(&m, "gpu", "300 ms", "/cfg", (0.0, 0.0));
-        let families: Vec<String> = ["Mono A", "Mono B", "Mono C"].map(String::from).into();
-        let font = options_panel(&m, &OptionsState { page: crate::chrome::OptionsPage::Font, font_in_use: "Mono B".into(), font_family: "Mono B".into(), font_families: families.into(), ..OptionsState::default() }, (0.0, 0.0));
-        for panel in [&opts, &about, &font] {
+        let confirm = ai_confirm_panel(&m, "Claude", (0.0, 0.0));
+        for panel in [&about, &confirm] {
             let mut ch = chrome(vec!["Tab 1"]);
             ch.panel = Some(panel);
             c.paint(900.0, 700.0, |p| draw(p, &t, &f.view(), &ch));
-            // Dimmed backdrop + panel + border + the buttons with a
-            // background (page tabs and list rows only when chosen).
+            // Dimmed backdrop + panel + border + the buttons with a background.
             use crate::chrome::ButtonStyle;
             let backed = panel.buttons.iter().filter(|b| b.active || !matches!(b.style, ButtonStyle::Tab | ButtonStyle::Item)).count();
             assert!(c.layer(Layer::OverlayShapes).len() >= 3 + backed);

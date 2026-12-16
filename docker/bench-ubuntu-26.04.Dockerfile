@@ -2,8 +2,8 @@
 # Ubuntu terminals (Ptyxis, the default since 25.10, and GNOME Terminal)
 # on Ubuntu 26.04. Used by `make bench`; see scripts/bench/run.sh.
 #
-# Same build dependencies as linux-x86_64.Dockerfile, with Ubuntu's own
-# Rust 1.91 instead of the rust: image. fastcnsl is compiled inside the
+# Same build dependencies as linux-x86_64.Dockerfile, with Rust from
+# rustup instead of the rust: image. fastcnsl is compiled inside the
 # container from the mounted source tree (target/bench-ubuntu-26.04), so
 # it is linked against this image's glibc and Mesa.
 #
@@ -16,9 +16,9 @@ FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        # build: Rust 1.91 (rust-version in Cargo.toml) and winit's headers
-        cargo-1.91 rustc-1.91 gcc libc6-dev pkg-config \
-        libxkbcommon-dev libwayland-dev libx11-dev \
+        # build: a C compiler and GPUI's headers (Rust from rustup below)
+        ca-certificates curl gcc libc6-dev pkg-config \
+        libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libx11-dev \
         # fastcnsl at run time: X11 keyboard, Vulkan / GL (Mesa)
         libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 \
         libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri \
@@ -31,7 +31,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-xlib procps coreutils \
     && rm -rf /var/lib/apt/lists/*
 
-ENV PATH=/usr/lib/rust-1.91/bin:$PATH
+# Rust: rust-version in Cargo.toml.
+ARG RUST_VERSION=1.100.0
+ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/usr/local/cargo sh -s -- -y --no-modify-path \
+        --profile minimal --default-toolchain "$RUST_VERSION" \
+    && chmod -R a+w "$RUSTUP_HOME"
 
 # CARGO_HOME lives in the shared crate cache (see Makefile); it must be
 # writable by the non-root user the container runs as.

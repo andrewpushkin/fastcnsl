@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use winit::event_loop::EventLoopProxy;
+use crate::proxy::EventLoopProxy;
 
 use super::client::Client;
 use super::context::Budget;
@@ -667,6 +667,7 @@ mod tests {
     fn answers_to_a_cleared_chat_are_dropped() {
         let mut chat = Chat::new();
         chat.job = Some(4);
+        assert_eq!(chat.job, Some(4));
         chat = Chat::new();
         assert_eq!(chat.job, None);
     }

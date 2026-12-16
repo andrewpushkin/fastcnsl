@@ -15,7 +15,7 @@
 
 # trixie: clang 19 understands the libc++ headers of recent SDKs
 # (bookworm's clang 14 fails osxcross's self-test with SDK 15.x).
-FROM rust:1.91-trixie
+FROM rust:1.100-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

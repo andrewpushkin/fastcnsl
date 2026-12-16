@@ -63,6 +63,16 @@ image. `docker/macos-arm64.Dockerfile` explains how to point it at an SDK you
 packaged yourself. You can also build natively on a Mac with
 `scripts/package/macos-arm64.sh`.
 
+Windows release builds embed GPUI's Direct3D shaders, which only the
+Windows SDK's `fxc.exe` compiles. They are checked in, compiled, in
+`packaging/windows/gpui-shaders/`. When an update changes
+`gpui_renderer_d3d11` in `Cargo.lock`, run `scripts/windows-shaders.sh` from
+WSL on a Windows machine with the SDK installed. Debug builds for Windows
+made on Linux get empty shaders and can't draw.
+
+Building needs Rust 1.100 or newer (`rust-version` in `Cargo.toml`); the
+images install it.
+
 fastcnsl's own code has no `unsafe` (`#![forbid(unsafe_code)]`).
 
 ## How it stays fast
@@ -73,8 +83,11 @@ PTY ──read──▶ I/O thread ──parse in place──▶ grid (shared, l
                          UI thread ──▶ instance buffer ──▶ GPU, 1 draw call
 ```
 
-- Rendering uses [wgpu] (Vulkan, Metal, DirectX 12, OpenGL): one draw call
-  per frame, glyphs cached in a texture atlas.
+- The window, input and drawing use [GPUI] (Direct3D 11 on Windows, Metal on
+  macOS, Vulkan or OpenGL on Linux); the Options window is built from
+  [gpui-kit] components. `src/host.rs` is the GPUI view: it turns GPUI's
+  events into the app's own (`src/platform.rs`) and paints the quads and
+  glyphs `src/view.rs` records.
 - The terminal core ([alacritty_terminal]) parses PTY bytes straight from its
   read buffer into the grid. The renderer borrows cells under a short lock
   and never copies them out.
@@ -117,7 +130,9 @@ the window closes.
 | `src/shortcuts.rs`  | shortcut table shown in Options and menus         |
 | `src/session.rs`    | shell process, PTY and I/O thread                 |
 | `src/view.rs`       | terminal state → quads                            |
-| `src/render/`       | wgpu pipeline, glyph atlas, WGSL shader           |
+| `src/host.rs`       | GPUI window: events in, recorded frame out        |
+| `src/options.rs`    | the Options window (gpui-kit)                     |
+| `src/render/`       | quads and glyphs per frame, font metrics          |
 | `vendor/`           | alacritty_terminal with two patches (see its README) |
 | `src/search.rs`     | find, match navigation and counting               |
 | `src/highlight.rs`  | code blocks in the grid, syntect highlighting     |
@@ -132,5 +147,6 @@ the window closes.
 | `docker/`, `scripts/package/`, `packaging/` | release builds    |
 | `website/`, `scripts/website.sh` | the website on GitHub Pages |
 
-[wgpu]: https://wgpu.rs
+[GPUI]: https://www.gpui.rs
+[gpui-kit]: https://github.com/longbridge/gpui-kit
 [alacritty_terminal]: https://crates.io/crates/alacritty_terminal

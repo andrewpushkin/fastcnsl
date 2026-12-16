@@ -348,13 +348,13 @@ Options, or press Ctrl+Shift+L to switch.
 ### Options
 
 Open Options from the **⋮** menu or with **Ctrl+Shift+,**. The General page
-sets theme, code highlighting, the time and line number margin and the
-graphics mode. The Font page picks the font from the monospace fonts
-installed (click one, or step through them with ↑ and ↓) and sets its size,
-the line height, whether bold text also turns bright, and on Windows the
-text smoothing (ClearType or grayscale). On the Keyboard shortcuts page you
-can change any shortcut. Changes take effect at once and are remembered. A
-setting you changed has a ↺ next to it that puts back its default.
+sets theme, code highlighting, the time and line number margin and where
+the tabs go. The Font page picks the font from the monospace fonts
+installed and sets its size, the line height, whether bold text also turns
+bright, and on Windows the text smoothing (ClearType or grayscale). On the
+Keyboard shortcuts page you can change any shortcut. Changes take effect at
+once and are remembered. A setting you changed has a reset button next to
+it that puts back its default.
 
 | General | Keyboard shortcuts |
 |---|---|
@@ -481,7 +481,6 @@ tab_list_width = 200.0           # width of that list (120–600); drag its edge
 display_backend = "auto"         # Linux: "auto" | "wayland" | "x11" (restart to apply)
 antialiasing = "auto"            # "auto" | "subpixel" | "grayscale"
 minimum_contrast = 4.5           # text on coloured backgrounds: WCAG contrast ratio, 1 = off
-gpu = "auto"                     # "auto" | "directx" | "vulkan" | "opengl" | "metal" | "software"
 wsl_direct = true                # Windows: WSL tabs through fastcnsl-wsl (false: console host)
 log_folder = ""                  # empty: fastcnsl-logs in Documents (or home)
 log_new_tabs = false             # log every new tab to a file
@@ -517,11 +516,14 @@ Modifiers: `Ctrl`, `Shift`, `Alt`, `Cmd` (or `Win`). Keys: a character,
 `Tab`, `Enter`, `Space`, `PageUp`, `PageDown`, `Home`, `End`,
 `Up`/`Down`/`Left`/`Right`, `F1`–`F12`, and similar.
 
-**Text** is drawn by FreeType on every platform, the way wezterm draws it:
-hinted at normal DPI, unhinted on high-DPI screens, and blended without
-gamma correction. On Windows, `antialiasing = "auto"` follows the system:
-sub-pixel (LCD) text when "Adjust ClearType text" is on, grayscale
-otherwise.
+**Text** is drawn by [GPUI](https://www.gpui.rs) with each system's own
+fonts: DirectWrite on Windows, Core Text on macOS, cosmic-text on Linux. On
+Windows, `antialiasing = "auto"` follows the system: sub-pixel (ClearType)
+text when "Adjust ClearType text" is on, grayscale otherwise.
+
+**Graphics.** fastcnsl draws with Direct3D 11 on Windows, Metal on macOS and
+Vulkan or OpenGL on Linux. The `gpu` setting and `--gpu` option of earlier
+versions are accepted and ignored.
 
 ## Command line
 
@@ -529,7 +531,7 @@ The `fastcnsl` command can also open and close tabs in a window that is
 already running, which is useful in scripts:
 
 ```text
-fastcnsl [--gpu API]
+fastcnsl
 fastcnsl [--pid N] new-tab [NAME] [-- COMMAND ARGS...]
 fastcnsl [--pid N] close-tab [NAME | NUMBER]
 fastcnsl [--pid N] quit
@@ -582,10 +584,9 @@ From WSL it behaves like any Linux command.
 ## Troubleshooting
 
 **The window is blank, or fastcnsl doesn't start on a VM or remote
-desktop.** Choose Software in Options → General → Graphics, or start it once
-with `fastcnsl --gpu software`. It then draws without the GPU. If the
-graphics mode you chose isn't available, fastcnsl falls back to the
-automatic choice; About shows what is in use.
+desktop.** On Windows, fastcnsl falls back to Direct3D's software renderer
+(WARP) when there is no usable GPU. On Linux it needs Vulkan or OpenGL:
+without a GPU, install Mesa's software drivers (lavapipe, llvmpipe).
 
 **macOS says the app can't be opened.** Right-click `Fastcnsl.app` and
 choose Open. This is needed only the first time.

@@ -1,6 +1,6 @@
 # Development image for fastcnsl.
 #
-# Contains the Rust toolchain, the system libraries winit/wgpu need on Linux,
+# Contains the Rust toolchain, the system libraries GPUI needs on Linux,
 # and the Windows targets (std libraries and C compilers) so the Windows
 # code paths can be type-checked from Linux. macOS is built only by
 # docker/macos-arm64.Dockerfile, the one image with the macOS SDK.
@@ -8,16 +8,16 @@
 # Use it through the Makefile in the project root:
 #   make / make test / make clippy / make check-all / make shell / make clean
 
-FROM rust:1.91-bookworm
+FROM rust:1.100-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
-        # winit: X11 + Wayland
+        # GPUI: X11 + Wayland windows and keyboards
         libx11-dev libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxcb1-dev \
-        libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
-        # wgpu runtime: Vulkan + GL fallback (software lavapipe/llvmpipe)
+        libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+        # GPUI's renderer at run time: Vulkan + GL fallback (software lavapipe/llvmpipe)
         libvulkan1 mesa-vulkan-drivers libegl1 libgl1 \
         # fonts for tests and for running inside the container
         fontconfig fonts-dejavu-core fonts-jetbrains-mono \
@@ -33,8 +33,8 @@ RUN rustup component add clippy rustfmt \
     && rustup target add x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
 
 # Windows ARM64 C compiler (aarch64-pc-windows-gnullvm), the same llvm-mingw
-# as docker/windows-arm64.Dockerfile: FreeType is C, so even `cargo check`
-# compiles it. Not on PATH, so it can't shadow the MinGW gcc used for
+# as docker/windows-arm64.Dockerfile: some dependencies have C code, which
+# even `cargo check` compiles. Not on PATH, so it can't shadow the MinGW gcc used for
 # Windows x86-64.
 ARG LLVM_MINGW=20261020
 RUN curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW}/llvm-mingw-${LLVM_MINGW}-ucrt-ubuntu-22.04-x86_64.tar.xz \

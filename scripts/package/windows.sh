@@ -34,6 +34,9 @@ add_conpty() {
 
 if [[ "$STEP" == build ]]; then
     say "compiling fastcnsl $VERSION for $TRIPLE"
+    # GPUI's Direct3D shaders, compiled on Windows (scripts/windows-shaders.sh):
+    # its build script can't compile them on Linux.
+    export GPUI_SHADERS_DIR="$ROOT/packaging/windows/gpui-shaders"
     cargo build --release --locked --target "$TRIPLE"
     say "compiling fastcnsl-wsl for $LINUX"
     cargo build --release --locked --target "$LINUX" --manifest-path wsl-relay/Cargo.toml

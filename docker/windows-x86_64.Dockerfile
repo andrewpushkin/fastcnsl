@@ -2,7 +2,7 @@
 # MinGW-w64 toolchain (x86_64-pc-windows-gnu). The result only imports
 # system DLLs, so it runs on a stock Windows 10/11.
 
-FROM rust:1.91-bookworm
+FROM rust:1.100-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

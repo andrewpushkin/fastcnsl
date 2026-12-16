@@ -88,8 +88,8 @@ jobs:
         with:
           fetch-depth: 0
       - run: |
-          rustup toolchain install 1.91 --profile minimal --target aarch64-apple-darwin
-          rustup default 1.91
+          rustup toolchain install 1.100 --profile minimal --target aarch64-apple-darwin
+          rustup default 1.100
       - uses: actions/cache@v6
         with:
           path: |

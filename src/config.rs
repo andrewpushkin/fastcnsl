@@ -58,7 +58,7 @@ impl LineNumbers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DisplayBackend {
-    /// winit's choice: Wayland when available, else X11.
+    /// GPUI's choice: Wayland when available, else X11.
     #[default]
     Auto,
     Wayland,
@@ -66,9 +66,8 @@ pub enum DisplayBackend {
 }
 
 impl DisplayBackend {
-    /// The backend to force, if any. X11 needs libxkbcommon-x11 (winit
-    /// panics without it), so without it the default is kept. Only called
-    /// on Linux.
+    /// The backend to force, if any. X11 needs libxkbcommon-x11, so
+    /// without it the default is kept. Only called on Linux.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn resolve(self, x11_libs: bool) -> Option<DisplayBackend> {
         match self {
@@ -214,6 +213,7 @@ pub enum GpuBackend {
 
 impl GpuBackend {
     /// The choices that exist on this platform.
+    #[cfg(test)]
     pub fn choices() -> &'static [GpuBackend] {
         use GpuBackend::*;
         if cfg!(windows) {
@@ -225,6 +225,7 @@ impl GpuBackend {
         }
     }
 
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             GpuBackend::Auto => "Auto",
@@ -304,89 +305,6 @@ impl Default for Config {
             ai: crate::ai::AiConfig::default(),
             keys: BTreeMap::new(),
         }
-    }
-}
-
-/// A setting the Options panel shows, for its ↺ button: shown while the
-/// setting differs from its default, it puts back that default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Setting {
-    Theme,
-    CodeHighlight,
-    LineNumbers,
-    TabPosition,
-    Gpu,
-    FontFamily,
-    FontSize,
-    LineHeight,
-    BoldIsBright,
-    Antialiasing,
-    LogFolder,
-    LogNewTabs,
-    LogTimestamps,
-}
-
-impl Setting {
-    pub const ALL: [Setting; 13] = [
-        Setting::Theme,
-        Setting::CodeHighlight,
-        Setting::LineNumbers,
-        Setting::TabPosition,
-        Setting::Gpu,
-        Setting::FontFamily,
-        Setting::FontSize,
-        Setting::LineHeight,
-        Setting::BoldIsBright,
-        Setting::Antialiasing,
-        Setting::LogFolder,
-        Setting::LogNewTabs,
-        Setting::LogTimestamps,
-    ];
-
-    /// True if `cfg` has this setting's default value.
-    pub fn is_default(self, cfg: &Config) -> bool {
-        let d = Config::default();
-        match self {
-            Setting::Theme => cfg.theme == d.theme,
-            Setting::CodeHighlight => cfg.code_highlight == d.code_highlight,
-            Setting::LineNumbers => cfg.line_numbers == d.line_numbers,
-            Setting::TabPosition => cfg.tab_position == d.tab_position,
-            Setting::Gpu => cfg.gpu == d.gpu,
-            // The font list may spell a family with other capitals.
-            Setting::FontFamily => cfg.font_family.eq_ignore_ascii_case(&d.font_family),
-            Setting::FontSize => cfg.font_size == d.font_size,
-            Setting::LineHeight => (cfg.line_height - d.line_height).abs() < 0.001,
-            Setting::BoldIsBright => cfg.bold_is_bright == d.bold_is_bright,
-            Setting::Antialiasing => cfg.antialiasing == d.antialiasing,
-            Setting::LogFolder => cfg.log_folder == d.log_folder,
-            Setting::LogNewTabs => cfg.log_new_tabs == d.log_new_tabs,
-            Setting::LogTimestamps => cfg.log_timestamps == d.log_timestamps,
-        }
-    }
-
-    /// Puts this setting in `cfg` back to its default.
-    pub fn reset(self, cfg: &mut Config) {
-        let d = Config::default();
-        match self {
-            Setting::Theme => cfg.theme = d.theme,
-            Setting::CodeHighlight => cfg.code_highlight = d.code_highlight,
-            Setting::LineNumbers => cfg.line_numbers = d.line_numbers,
-            Setting::TabPosition => cfg.tab_position = d.tab_position,
-            Setting::Gpu => cfg.gpu = d.gpu,
-            Setting::FontFamily => cfg.font_family = d.font_family,
-            Setting::FontSize => cfg.font_size = d.font_size,
-            Setting::LineHeight => cfg.line_height = d.line_height,
-            Setting::BoldIsBright => cfg.bold_is_bright = d.bold_is_bright,
-            Setting::Antialiasing => cfg.antialiasing = d.antialiasing,
-            Setting::LogFolder => cfg.log_folder = d.log_folder,
-            Setting::LogNewTabs => cfg.log_new_tabs = d.log_new_tabs,
-            Setting::LogTimestamps => cfg.log_timestamps = d.log_timestamps,
-        }
-    }
-
-    /// The settings in `cfg` that differ from their defaults.
-    pub fn changed(cfg: &Config) -> Vec<Setting> {
-        Setting::ALL.into_iter().filter(|s| !s.is_default(cfg)).collect()
     }
 }
 
@@ -678,38 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_reset_to_their_defaults() {
-        let mut cfg = Config::default();
-        assert!(Setting::changed(&cfg).is_empty());
-        cfg.theme = ThemeMode::Light;
-        cfg.code_highlight = false;
-        cfg.line_numbers = LineNumbers::Off;
-        cfg.tab_position = TabPosition::Left;
-        cfg.gpu = GpuBackend::Software;
-        cfg.font_family = "Some Mono".into();
-        cfg.font_size = 20.0;
-        cfg.line_height = 1.5;
-        cfg.bold_is_bright = true;
-        cfg.antialiasing = Antialiasing::Grayscale;
-        cfg.log_folder = "~/logs".into();
-        cfg.log_new_tabs = true;
-        cfg.log_timestamps = true;
-        assert_eq!(Setting::changed(&cfg), Setting::ALL);
-        for s in Setting::ALL {
-            s.reset(&mut cfg);
-            assert!(s.is_default(&cfg), "{s:?}");
-        }
-        assert_eq!(cfg, Config::default());
-        // The font list may give the default family other capitals.
-        cfg.font_family = cfg.font_family.to_uppercase();
-        assert!(Setting::FontFamily.is_default(&cfg));
-        // Line height stepped away and back by tenths.
-        cfg.line_height = 13.0 / 10.0;
-        cfg.line_height = ((cfg.line_height * 10.0).round() - 1.0) / 10.0;
-        assert!(Setting::LineHeight.is_default(&cfg));
-    }
-
-    #[test]
     fn default_round_trips() {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
@@ -822,7 +708,7 @@ mod tests {
 
     #[test]
     fn display_backend() {
-        assert_eq!(DisplayBackend::Auto.resolve(true), None, "auto keeps winit's choice");
+        assert_eq!(DisplayBackend::Auto.resolve(true), None, "auto keeps GPUI's choice");
         assert_eq!(DisplayBackend::Wayland.resolve(false), Some(DisplayBackend::Wayland));
         assert_eq!(DisplayBackend::X11.resolve(true), Some(DisplayBackend::X11));
         assert_eq!(DisplayBackend::X11.resolve(false), None, "no libxkbcommon-x11: don't crash");
@@ -833,11 +719,8 @@ mod tests {
     #[test]
     fn tab_position_setting() {
         assert_eq!(Config::default().tab_position, TabPosition::Top);
-        let mut cfg: Config = toml::from_str("tab_position = \"left\"").unwrap();
+        let cfg: Config = toml::from_str("tab_position = \"left\"").unwrap();
         assert_eq!(cfg.tab_position, TabPosition::Left);
-        assert!(!Setting::TabPosition.is_default(&cfg));
-        Setting::TabPosition.reset(&mut cfg);
-        assert!(Setting::TabPosition.is_default(&cfg));
     }
 
     #[test]
