@@ -4,6 +4,17 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
+## Unreleased
+
+- New Options window: pages in a sidebar with a search box, switches,
+  drop-down lists and number fields, and a reset button for each setting.
+- Text is now drawn by each system's own font renderer (DirectWrite on
+  Windows, Core Text on macOS), so it matches other apps.
+- The Graphics setting and `--gpu` are gone: fastcnsl uses Direct3D 11 on
+  Windows, Metal on macOS and Vulkan or OpenGL on Linux, and falls back to
+  software rendering on Windows by itself. Old settings files still load.
+- Bug fixes.
+
 ## 0.1.220 (2026-12-16)
 
 - Bug fixes.
