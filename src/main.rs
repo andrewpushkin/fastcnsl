@@ -17,6 +17,7 @@ mod history;
 mod input;
 mod layout;
 mod lines;
+mod links;
 mod logging;
 mod open;
 mod remote;

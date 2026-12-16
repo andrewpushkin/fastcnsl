@@ -3933,9 +3933,19 @@ impl State {
                     2 => SelectionType::Semantic,
                     _ => SelectionType::Lines,
                 };
-                term.selection = Some(Selection::new(ty, point, side));
+                // A double-click on a link selects all of it, `https:` too,
+                // which a word stops before; dragging then leaves it as is.
+                let link = (ty == SelectionType::Semantic).then(|| crate::links::url_at(term, point)).flatten();
+                term.selection = Some(match link {
+                    Some((first, last)) => {
+                        let mut sel = Selection::new(SelectionType::Simple, first, Side::Left);
+                        sel.update(last, Side::Right);
+                        sel
+                    }
+                    None => Selection::new(ty, point, side),
+                });
                 drop(live);
-                self.selecting = true;
+                self.selecting = link.is_none();
                 self.tab_mut().search.blur();
             }
             (WinitButton::Left, false) => {
