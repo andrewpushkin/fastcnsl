@@ -4,7 +4,7 @@ Notable changes to fastcnsl, newest first. Versions are
 `0.1.<number of commits>`, so they are not consecutive here: only the tagged
 releases have a section.
 
-## Unreleased
+## 0.1.220 (2026-12-16)
 
 - Bug fixes.
 
