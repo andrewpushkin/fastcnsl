@@ -243,11 +243,39 @@ fn resize_edge(d: ResizeDirection) -> ResizeEdge {
     }
 }
 
-/// The window's size in physical pixels and its scale.
+/// Where the app's content is inside the window, in logical pixels from
+/// each edge. On Linux, a window that draws its own frame (Wayland, or
+/// X11 with a compositor) is wrapped by gpui-component in a frame: a
+/// shadow (`window_paddings`) and a 1px border on each side not tiled
+/// against a screen edge. Zero elsewhere.
+fn content_insets(window: &GpuiWindow) -> gpui_kit::Edges<Pixels> {
+    let mut e = gpui_kit::component::window_paddings(window);
+    if let gpui_kit::Decorations::Client { tiling } = window.window_decorations() {
+        const BORDER: f32 = 1.0;
+        if !tiling.top {
+            e.top += px(BORDER);
+        }
+        if !tiling.bottom {
+            e.bottom += px(BORDER);
+        }
+        if !tiling.left {
+            e.left += px(BORDER);
+        }
+        if !tiling.right {
+            e.right += px(BORDER);
+        }
+    }
+    e
+}
+
+/// The size of the app's content (the window inside its frame) in
+/// physical pixels, and the scale.
 fn physical(window: &GpuiWindow) -> ((u32, u32), f32) {
     let scale = window.scale_factor();
     let size = window.viewport_size();
-    (((size.width.as_f32() * scale).round() as u32, (size.height.as_f32() * scale).round() as u32), scale)
+    let e = content_insets(window);
+    let (w, h) = ((size.width - e.left - e.right).as_f32().max(1.0), (size.height - e.top - e.bottom).as_f32().max(1.0));
+    (((w * scale).round() as u32, (h * scale).round() as u32), scale)
 }
 
 impl Host {
@@ -401,9 +429,20 @@ impl Host {
         self.app.state().is_some_and(|st| st.options_page().is_some())
     }
 
+    /// A mouse position in the window as the app's: physical pixels from
+    /// the content's top left corner.
     fn mouse_at(&self, position: gpui_kit::Point<Pixels>, window: &GpuiWindow) -> PhysicalPosition {
         let scale = window.scale_factor() as f64;
-        PhysicalPosition { x: position.x.as_f32() as f64 * scale, y: position.y.as_f32() as f64 * scale }
+        let e = content_insets(window);
+        let (x, y) = ((position.x - e.left).as_f32() as f64, (position.y - e.top).as_f32() as f64);
+        PhysicalPosition { x: x * scale, y: y * scale }
+    }
+
+    /// The position is on the window's frame (its shadow or border), which
+    /// resizes the window, not on the app.
+    fn on_frame(position: gpui_kit::Point<Pixels>, window: &GpuiWindow) -> bool {
+        let (e, size) = (content_insets(window), window.viewport_size());
+        position.x < e.left || position.y < e.top || position.x >= size.width - e.right || position.y >= size.height - e.bottom
     }
 
     /// Registers the window-wide mouse listeners for the next frame: they
@@ -429,7 +468,7 @@ impl Host {
                 && let Some(b) = button(ev.button)
             {
                 e.update(cx, |host, cx| {
-                    if host.options_open() {
+                    if host.options_open() || Self::on_frame(ev.position, window) {
                         return;
                     }
                     host.focus.focus(window, cx);
@@ -612,6 +651,11 @@ impl Render for Host {
                     |_, _, _| (),
                     move |bounds: Bounds<Pixels>, (), window, cx| {
                         Host::listen(&entity, window);
+                        // Sizes and mouse positions assume the content is here.
+                        let e = content_insets(window);
+                        if (bounds.origin.x - e.left).as_f32().abs() > 0.5 || (bounds.origin.y - e.top).as_f32().abs() > 0.5 {
+                            log::warn!("content at {:?}, expected at ({:?}, {:?})", bounds.origin, e.left, e.top);
+                        }
                         window.handle_input(&entity.read(cx).focus.clone(), ElementInputHandler::new(bounds, entity.clone()), cx);
                         entity.update(cx, |host, _| {
                             if let Some(st) = host.app.state_mut() {
