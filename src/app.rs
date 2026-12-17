@@ -492,6 +492,8 @@ pub struct State {
     wake_at: Option<Instant>,
     /// Window buttons are in the tab bar rather than an OS title bar.
     custom_title_bar: bool,
+    /// The system was asked for a title bar and draws none.
+    no_system_frame: bool,
     /// Logs being finished from history on their own threads.
     finishing_logs: Vec<std::thread::JoinHandle<()>>,
     /// For double-click on the empty tab bar (maximize).
@@ -768,6 +770,7 @@ impl App {
             grid,
             wake_at: None,
             custom_title_bar: custom,
+            no_system_frame: false,
             finishing_logs: Vec::new(),
             last_bar_click: None,
             cursor: CursorIcon::Text,
@@ -1272,6 +1275,25 @@ impl State {
         matches!(self.overlay, Overlay::Options).then_some(self.options_page)
     }
 
+    /// Whether the system draws no frame for the window although it was
+    /// asked to (a Wayland compositor without server-side decorations,
+    /// such as GNOME's or WSLg's): the window buttons then go in the tab
+    /// bar, as with a custom title bar. `client`: GPUI reports the window
+    /// as decorated by the app.
+    pub fn set_window_decorations(&mut self, client: bool) {
+        let missing = cfg!(target_os = "linux") && !self.custom_title_bar && client;
+        if missing != self.no_system_frame {
+            log::info!("system title bar {}", if missing { "missing: window buttons go in the tab bar" } else { "present" });
+            self.no_system_frame = missing;
+            self.window.request_redraw();
+        }
+    }
+
+    /// The window buttons are drawn in the tab bar.
+    fn own_title_bar(&self) -> bool {
+        self.custom_title_bar || self.no_system_frame
+    }
+
     /// Options → shortcuts waits for keys to bind.
     pub fn capturing_keys(&self) -> bool {
         self.capturing.is_some()
@@ -1365,7 +1387,7 @@ impl State {
 
     /// Window controls in the tab bar for this platform.
     fn caption(&self) -> Caption {
-        if !self.custom_title_bar {
+        if !self.own_title_bar() {
             Caption::NONE
         } else if cfg!(target_os = "macos") {
             Caption { buttons: false, left_inset: (78.0 * self.scale()).round() }
@@ -3731,7 +3753,7 @@ impl State {
                     self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
                     self.window.request_redraw();
                 }
-                (Hover::None, WindowButton::Left) if self.custom_title_bar && y < bar.height => {
+                (Hover::None, WindowButton::Left) if self.own_title_bar() && y < bar.height => {
                     // Empty bar: drag the window; double-click maximizes.
                     let now = Instant::now();
                     if self.last_bar_click.is_some_and(|t| now - t < MULTI_CLICK) {

@@ -323,8 +323,11 @@ impl Host {
     /// size or scale changed.
     fn sync(&mut self, window: &mut GpuiWindow) {
         let (size, scale) = physical(window);
-        if let Some(st) = self.app.state() {
+        if let Some(st) = self.app.state_mut() {
             st.window_shim().update(size, scale as f64, window.is_maximized(), Some(is_dark(window.appearance())));
+            // Asked for the system's title bar and got none (Wayland).
+            let client = matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. });
+            st.set_window_decorations(client);
         }
         let (old_size, old_scale) = self.seen;
         self.seen = (size, scale);

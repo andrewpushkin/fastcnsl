@@ -96,8 +96,9 @@ pub enum TitleBar {
     #[default]
     #[serde(alias = "auto")]
     Custom,
-    /// The operating system's title bar, on its own line. Under WSLg's
-    /// Wayland there is none, so the window then has no buttons.
+    /// The operating system's title bar, on its own line. Wayland
+    /// compositors without server-side decorations (GNOME, WSLg) draw
+    /// none: the buttons are then in the tab bar, as with Custom.
     System,
 }
 
