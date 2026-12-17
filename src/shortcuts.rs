@@ -39,11 +39,12 @@ pub enum Command {
     NextBookmark,
     AiFix,
     AiChat,
+    Fullscreen,
 }
 
 impl Command {
     /// Every command, in the order the Options panel lists them.
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 26] = [
         Command::NewTab,
         Command::CloseTab,
         Command::NextTab,
@@ -69,6 +70,7 @@ impl Command {
         Command::NextBookmark,
         Command::AiFix,
         Command::AiChat,
+        Command::Fullscreen,
     ];
 
     /// The name in the settings file's `[keys]` table.
@@ -99,6 +101,7 @@ impl Command {
             Command::NextBookmark => "next_bookmark",
             Command::AiFix => "ai_fix",
             Command::AiChat => "ai_chat",
+            Command::Fullscreen => "fullscreen",
         }
     }
 
@@ -130,6 +133,7 @@ impl Command {
             Command::NextBookmark => "Next bookmark",
             Command::AiFix => "Fix last command with AI",
             Command::AiChat => "Chat with AI",
+            Command::Fullscreen => "Full screen",
         }
     }
 
@@ -189,6 +193,9 @@ impl Command {
             Command::AiFix => &["Ctrl+Shift+X"],
             Command::AiChat if mac => &["Cmd+Shift+I"],
             Command::AiChat => &["Ctrl+Shift+I"],
+            // macOS's own full-screen key, and F11 as elsewhere.
+            Command::Fullscreen if mac => &["Ctrl+Cmd+F", "F11"],
+            Command::Fullscreen => &["F11"],
         }
     }
 
@@ -207,6 +214,7 @@ impl Command {
             Command::Copy => Action::Copy,
             Command::Paste => Action::Paste,
             Command::Options => Action::Options,
+            Command::Fullscreen => Action::Fullscreen,
             Command::PreviousBookmark => Action::PreviousBookmark,
             Command::NextBookmark => Action::NextBookmark,
             _ => return None,

@@ -30,6 +30,8 @@ pub enum Action {
     SelectAll,
     Theme(ThemeMode),
     Options,
+    /// Enter or leave full screen.
+    Fullscreen,
     About,
     OpenSettingsFile,
     /// Open the GitHub project page / its Releases page in the browser.
@@ -367,6 +369,7 @@ impl Menu {
             MenuItem::new("Paste", Action::Paste),
             MenuItem::new("Chat with AI", Action::AiChat),
             MenuItem::separator(),
+            MenuItem::new("Full screen", Action::Fullscreen),
             MenuItem::new("Options…", Action::Options),
             MenuItem::new("About", Action::About),
         ];

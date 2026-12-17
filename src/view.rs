@@ -99,7 +99,8 @@ pub struct ChromeView<'a> {
     pub logging: Vec<bool>,
     /// Which tabs printed something since they were last selected (a bell).
     pub activity: Vec<bool>,
-    /// Which tabs' chats have Autopilot on (the title in the warning colour).
+    /// Which tabs' chats have Autopilot at work (the title in the warning
+    /// colour).
     pub autopilot: Vec<bool>,
     /// A short notice at the bottom of the window ("Saved to ...").
     pub toast: Option<&'a str>,
@@ -244,15 +245,10 @@ fn draw_chat(p: &mut Painter<'_>, pal: &Palette, scale: f32, l: &crate::chat_ui:
     p.text(Layer::UiText, &l.title, a.x + (10.0 * scale).round(), l.title_y, pal.ui_fg.rgba(1.0));
     for (rect, hit, label) in &l.buttons {
         let hot = hover == Hover::Chat(*hit);
-        let warn = *hit == ChatHit::Autopilot && l.autopilot;
-        let bg = match (warn, hot) {
-            (true, _) => pal.ansi[3].rgba(if hot { 1.0 } else { 0.85 }),
-            (false, true) => pal.ui_accent.rgba(0.85),
-            (false, false) => pal.ui_dim.rgba(0.18),
-        };
+        let bg = if hot { pal.ui_accent.rgba(0.85) } else { pal.ui_dim.rgba(0.18) };
         p.rounded(Layer::UiShapes, rect.x, rect.y, rect.w, rect.h, r, bg);
         let tw = label.chars().map(crate::grid_width).sum::<usize>() as f32 * p.cell.width;
-        let fg = if hot || warn { pal.ui_bg } else { pal.ui_fg };
+        let fg = if hot { pal.ui_bg } else { pal.ui_fg };
         p.text(Layer::UiText, label, (rect.x + (rect.w - tw) / 2.0).round(), (rect.y + (rect.h - cell_h) / 2.0).round(), fg.rgba(1.0));
     }
     for line in &l.lines {
@@ -370,11 +366,23 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
             continue;
         }
         let lit = c.hover == hover || (is_menu && c.menu_open);
-        // In the tab list "+" is a row like a tab's, its + where titles start.
+        // In the tab list "+" is a row like a tab's.
         let row = left && !is_menu;
-        if lit && row {
+        if row {
+            // Shaped and lit like a tab: the same rounded row, a hover fill
+            // like a hovered tab's, and a "New tab" title where tab titles
+            // start, after the +.
             let inset = px(4.0);
-            p.rounded(Layer::UiShapes, rect.x + inset, rect.y + px(2.0), rect.w - 2.0 * inset, rect.h - px(4.0), r, pal.ui_dim.rgba(0.3));
+            let fill = if lit { pal.background.mix(bar_bg, 0.5).rgba(1.0) } else { pal.background.mix(bar_bg, 0.2).rgba(1.0) };
+            p.rounded(Layer::UiShapes, rect.x + inset, rect.y + px(2.0), rect.w - 2.0 * inset, rect.h - px(4.0), r, fill);
+            let color = if lit { pal.foreground } else { pal.ui_dim };
+            let lead = rect.x + inset + m.cw;
+            p.icon(Layer::UiText, '+', lead + m.cw / 2.0, rect.y + rect.h / 2.0, color.rgba(1.0));
+            let room = ((rect.x + rect.w - inset - lead) / m.cw).floor() as usize;
+            if room >= 2 + "New tab".len() {
+                p.text(Layer::UiText, "New tab", lead + 2.0 * m.cw, text_y(&rect), color.rgba(1.0));
+            }
+            continue;
         } else if lit {
             let inset = m.scale * 5.0;
             p.rounded(Layer::UiShapes, rect.x + inset, rect.y + inset, rect.w - 2.0 * inset, rect.h - 2.0 * inset, r, pal.ui_dim.rgba(0.3));
@@ -390,8 +398,7 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
                 p.rounded(Layer::UiShapes, cx - d / 2.0, y - d / 2.0, d, d, d / 2.0, color.rgba(1.0));
             }
         } else {
-            let x = if row { rect.x + px(4.0) + 1.5 * m.cw } else { rect.x + rect.w / 2.0 };
-            p.icon(Layer::UiText, '+', x, rect.y + rect.h / 2.0, color.rgba(1.0));
+            p.icon(Layer::UiText, '+', rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, color.rgba(1.0));
         }
     }
 

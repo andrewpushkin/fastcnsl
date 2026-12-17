@@ -393,6 +393,7 @@ impl Host {
                 Request::Maximize(_) => window.zoom_window(),
                 Request::Title(t) => window.set_window_title(&t),
                 Request::Attention => {}
+                Request::Fullscreen => window.toggle_fullscreen(),
             }
         }
         if shim.take_redraw() {

@@ -228,6 +228,8 @@ pub mod window {
         Maximize(bool),
         Title(String),
         Attention,
+        /// Full screen, or back.
+        Fullscreen,
     }
 
     /// The window as the app sees it: its size and scale as of the last
@@ -326,6 +328,11 @@ pub mod window {
 
         pub fn request_user_attention(&self) {
             self.push(Request::Attention);
+        }
+
+        /// Enters full screen, or leaves it.
+        pub fn toggle_fullscreen(&self) {
+            self.push(Request::Fullscreen);
         }
     }
 

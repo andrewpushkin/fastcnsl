@@ -1015,6 +1015,7 @@ impl App {
                     self.change_config(|c| c.keys = keys);
                 }
             }
+            Action::Fullscreen => st.window.toggle_fullscreen(),
             Action::Options => {
                 st.overlay = Overlay::Options;
                 st.options_page = OptionsPage::General;
@@ -2209,7 +2210,7 @@ impl State {
                 panel: panel.as_ref(),
                 logging: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.log.is_some())).collect(),
                 activity: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.activity)).collect(),
-                autopilot: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.chat.chat.autopilot)).collect(),
+                autopilot: groups.iter().map(|r| self.tabs[r.clone()].iter().any(|t| t.chat.chat.driving)).collect(),
                 toast: self.toast.as_ref().map(|(t, _)| t.as_str()),
                 size: size_text.as_deref(),
                 chat: chat.as_ref(),
@@ -2440,7 +2441,11 @@ impl State {
         tab.chat.about = None;
         tab.chat.scroll = 0.0;
         tab.chat.chat.job = Some(job);
-        let autopilot = tab.chat.chat.autopilot;
+        // Autopilot is always on: every message starts a turn in which the
+        // AI runs the commands it chooses. Esc, Stop, typing in the terminal
+        // or a full-screen program end that turn, not Autopilot.
+        tab.chat.chat.autopilot = true;
+        let autopilot = true;
         tab.chat.chat.driving = autopilot;
         tab.chat.chat.stop = None;
         tab.chat.activity = if autopilot { format!("Autopilot is working ({label})… Esc stops") } else { format!("Asking {label}… Esc stops") };
@@ -2466,19 +2471,6 @@ impl State {
         match hit {
             H::Divider | H::Input | H::Messages => {}
             H::NewChat => self.tab_mut().chat.new_chat(),
-            H::Autopilot => {
-                let i = self.active;
-                if self.tabs[i].chat.chat.autopilot {
-                    let chat = &mut self.tabs[i].chat.chat;
-                    if !chat.stop_turn("Autopilot was switched off") {
-                        chat.autopilot = false;
-                    }
-                } else {
-                    let chat = &mut self.tabs[i].chat.chat;
-                    chat.autopilot = true;
-                    chat.entries.push(Entry::Note("Autopilot is on: the AI runs the commands it chooses, without asking. Esc or Stop ends it.".to_owned()));
-                }
-            }
             H::Stop => self.stop_chat(self.active),
             H::Close => return self.close_chat(cfg),
             H::Copy(i) => {
@@ -2552,7 +2544,7 @@ impl State {
             return Driven::Stopped(reason);
         }
         if !chat.autopilot {
-            return Driven::Stopped("Autopilot was switched off".to_owned());
+            return Driven::Stopped("Autopilot was stopped".to_owned());
         }
         if self.tabs[i].session.term.lock().mode().contains(TermMode::ALT_SCREEN) {
             self.tabs[i].chat.chat.autopilot = false;
@@ -3337,6 +3329,7 @@ impl State {
                 Command::Copy => return Some(Action::Copy),
                 Command::Paste => return Some(Action::Paste),
                 Command::Options => return Some(Action::Options),
+                Command::Fullscreen => return Some(Action::Fullscreen),
                 Command::ToggleBookmark if !alt_screen => {
                     self.toggle_bookmark_by_key(cfg);
                     return None;

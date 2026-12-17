@@ -60,8 +60,6 @@ pub enum ChatHit {
     Divider,
     NewChat,
     Close,
-    /// The Autopilot switch, and Stop while a reply is awaited.
-    Autopilot,
     Stop,
     /// Buttons of entry `i`.
     Copy(usize),
@@ -94,8 +92,6 @@ pub struct ChatLayout {
     pub header: Rect,
     pub title: String,
     pub title_y: f32,
-    /// Autopilot is on: its switch is drawn in the warning colour.
-    pub autopilot: bool,
     /// Header and per-entry buttons, with their labels.
     pub buttons: Vec<(Rect, ChatHit, &'static str)>,
     /// Behind user messages, code and card commands.
@@ -258,11 +254,9 @@ pub fn layout(area: Rect, ui: (f32, f32), term: (f32, f32), scale: f32, panel: &
     let close = button("×", right - pad / 2.0, by);
     let (middle, middle_hit) = if panel.chat.job.is_some() { ("Stop", ChatHit::Stop) } else { ("New chat", ChatHit::NewChat) };
     let new_chat = button(middle, close.x - pad / 2.0, by);
-    let switch = if panel.chat.autopilot { "Autopilot on" } else { "Autopilot off" };
-    let pilot = button(switch, new_chat.x - pad / 2.0, by);
-    let mut buttons = vec![(pilot, ChatHit::Autopilot, switch), (new_chat, middle_hit, middle), (close, ChatHit::Close, "×")];
+    let mut buttons = vec![(new_chat, middle_hit, middle), (close, ChatHit::Close, "×")];
     let ai_name = title.split(" · ").next().unwrap_or("AI").to_owned();
-    let title_cols = ((pilot.x - area.x - pad) / uw).floor().max(0.0) as usize;
+    let title_cols = ((new_chat.x - area.x - pad) / uw).floor().max(0.0) as usize;
     let title = fit(title, title_cols);
     let title_y = header.y + pad / 2.0;
 
@@ -422,7 +416,7 @@ pub fn layout(area: Rect, ui: (f32, f32), term: (f32, f32), scale: f32, panel: &
             }
         }
     }
-    ChatLayout { area, divider, header, title, title_y, autopilot: panel.chat.autopilot, buttons, tints, lines, input, input_lines, caret, placeholder, max_scroll }
+    ChatLayout { area, divider, header, title, title_y, buttons, tints, lines, input, input_lines, caret, placeholder, max_scroll }
 }
 
 #[cfg(test)]
@@ -510,15 +504,10 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_in_the_header() {
-        let mut p = panel(vec![]);
-        let l = lay(&p, area(400.0, 600.0));
-        let (x, y) = centre(&l, ChatHit::Autopilot);
-        assert_eq!(l.hit(x, y), Some(ChatHit::Autopilot));
-        assert!(l.buttons.iter().any(|(_, h, label)| *h == ChatHit::Autopilot && *label == "Autopilot off") && !l.autopilot);
-        p.chat.autopilot = true;
-        let on = lay(&p, area(400.0, 600.0));
-        assert!(on.buttons.iter().any(|(_, h, label)| *h == ChatHit::Autopilot && *label == "Autopilot on") && on.autopilot);
+    fn the_header_has_new_chat_and_close_and_no_autopilot_switch() {
+        let l = lay(&panel(vec![]), area(400.0, 600.0));
+        let hits: Vec<ChatHit> = l.buttons.iter().map(|(_, h, _)| *h).collect();
+        assert_eq!(hits, [ChatHit::NewChat, ChatHit::Close], "Autopilot is always on");
     }
 
     #[test]
