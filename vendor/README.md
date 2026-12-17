@@ -112,3 +112,20 @@ drawing charset, a hyperlink or underline colour in the cursor's style,
 and cells that are part of a wide character go through `input` instead,
 one character at a time. `src/vendor_vte_tests.rs` (in fastcnsl) checks
 it against `input` on random output.
+
+## gpui_platform_windows 0.3.0
+
+The crates.io release (Apache-2.0, see `gpui_platform_windows/LICENSE-APACHE`),
+`Cargo.toml`, `LICENSE-APACHE` and `src/` only, plus one change (marked
+"fastcnsl patch").
+
+### Text without gamma and contrast boost (`src/direct_write.rs`)
+
+GPUI took DirectWrite's system rendering parameters (gamma 1.8, enhanced
+contrast 1.0 by default) and used them in its Direct3D shaders to raise
+glyph coverage, more so for light text on a dark background, which made
+terminal text look bold. `system_font_rendering_params` now gives gamma
+1.0 and no enhanced contrast, so coverage is blended as DirectWrite
+rasterises it, as the renderer before GPUI blended FreeType's. The pixel
+geometry (RGB or BGR) still comes from the system. The shaders are
+unchanged, so `packaging/windows/gpui-shaders` stays as it is.

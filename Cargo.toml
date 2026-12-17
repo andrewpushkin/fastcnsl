@@ -99,7 +99,10 @@ assets = [
 
 # alacritty_terminal with a fix for a Windows output stall (large output
 # could stop until the window was resized), and vte with SIMD UTF-8
-# validation and runs of ASCII passed on whole; see vendor/README.md.
+# validation and runs of ASCII passed on whole, and GPUI's Windows platform
+# drawing glyphs without gamma and contrast boost (text looked bold); see
+# vendor/README.md.
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
 vte = { path = "vendor/vte" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
