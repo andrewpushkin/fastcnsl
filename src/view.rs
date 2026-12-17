@@ -88,8 +88,6 @@ pub struct ChromeView<'a> {
     pub tab_scroll: usize,
     /// Width of the tab list in logical pixels.
     pub list_width: f32,
-    /// The window's title, shown in the strip above the tab list.
-    pub title: &'a str,
     pub maximized: bool,
     pub titles: Vec<&'a str>,
     pub active: usize,
@@ -294,19 +292,13 @@ fn draw_chat(p: &mut Painter<'_>, pal: &Palette, scale: f32, l: &crate::chat_ui:
 fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<'_>) {
     let bar = chrome::tab_bar(m, c.titles.len(), &c.caption, c.position, c.list_width, c.tab_scroll);
     let bar_bg = tab_bar_background(pal);
-    p.rect(Layer::UiShapes, 0.0, 0.0, m.width, bar.height, bar_bg.rgba(1.0));
+    let hd = bar.header;
+    p.rect(Layer::UiShapes, hd.x, hd.y, hd.w, hd.h, bar_bg.rgba(1.0));
     let r = m.scale * 6.0;
     let text_y = |rect: &ui::Rect| (rect.y + (rect.h - m.ch) / 2.0).round();
     let px = |v: f32| (v * m.scale).round();
     if let Some(list) = bar.list {
         p.rect(Layer::UiShapes, list.x, list.y, list.w, list.h, bar_bg.rgba(1.0));
-        // The window's title in the strip, as an OS title bar shows it.
-        let x = c.caption.left_inset + px(12.0);
-        let room = ((bar.menu.x - x - px(8.0)) / m.cw).floor().max(0.0) as usize;
-        let count = c.title.chars().count();
-        let shown: String = if count > room { c.title.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect() } else { c.title.to_owned() };
-        let strip = ui::Rect { x, y: 0.0, w: 0.0, h: bar.height };
-        p.text(Layer::UiText, &shown, x, text_y(&strip), pal.ui_dim.rgba(1.0));
     }
     let left = bar.list.is_some();
 
@@ -1055,7 +1047,6 @@ mod tests {
             position: TabPosition::Top,
             tab_scroll: 0,
             list_width: 200.0,
-            title: "",
             maximized: false,
             titles,
             active: 0,

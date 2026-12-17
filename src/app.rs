@@ -737,7 +737,7 @@ impl App {
         theme::spawn_os_theme_watcher(self.proxy.clone(), Some(os_dark));
         let palette = Palette::for_mode(cfg.theme, os_dark);
 
-        let grid = new_tab_grid(&renderer, renderer.cell(), cfg, scale, cfg.tab_list_width);
+        let grid = new_tab_grid(&renderer, renderer.cell(), cfg, scale, &caption_for(custom, scale as f32), cfg.tab_list_width);
         let mut st = State {
             window,
             renderer,
@@ -1229,19 +1229,34 @@ fn pane_gap(scale: f32) -> f32 {
 }
 
 
+/// Window controls in the tab bar for this platform, when the app draws
+/// the title bar itself (`own`).
+fn caption_for(own: bool, scale: f32) -> Caption {
+    if !own {
+        Caption::NONE
+    } else if cfg!(target_os = "macos") {
+        Caption { buttons: false, left_inset: (78.0 * scale).round() }
+    } else {
+        Caption { buttons: true, left_inset: 0.0 }
+    }
+}
+
 /// Divides the window for a tab whose panes have `weights` and whose chat
-/// panel is `chat` px wide; the tab list (left) is `list_w` logical px wide.
-fn window_layout(r: &Renderer, cfg: &Config, scale: f64, list_w: f32, chat: f32, weights: &[f32], out: &mut layout::Layout) {
+/// panel is `chat` px wide; the tab list (left) is `list_w` logical px
+/// wide, or wider for the row above it (`chrome::list_px`).
+#[allow(clippy::too_many_arguments)]
+fn window_layout(r: &Renderer, cfg: &Config, scale: f64, caption: &Caption, list_w: f32, chat: f32, weights: &[f32], out: &mut layout::Layout) {
     let (w, h) = r.size();
     let s = scale as f32;
     let bar_cell = r.glyphs.metrics(Face::Bar);
-    let bar = chrome::tab_bar_height(&Metrics { width: w as f32, height: h as f32, scale: s, cw: bar_cell.width, ch: bar_cell.height });
+    let m = Metrics { width: w as f32, height: h as f32, scale: s, cw: bar_cell.width, ch: bar_cell.height };
+    let bar = chrome::tab_bar_height(&m);
     let input = layout::Input {
         width: w as f32,
         height: h as f32,
         bar,
         position: cfg.tab_position,
-        list: (list_w * s).round(),
+        list: chrome::list_px(&m, caption, list_w),
         chat,
         weights,
         gap: pane_gap(s),
@@ -1263,9 +1278,9 @@ fn min_pane_px(r: &Renderer, cfg: &Config, scale: f64) -> f32 {
 }
 
 /// The grid of a new tab in a font whose cell is `cell`: one pane, no chat.
-fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64, list_w: f32) -> WindowSize {
+fn new_tab_grid(r: &Renderer, cell: CellMetrics, cfg: &Config, scale: f64, caption: &Caption, list_w: f32) -> WindowSize {
     let mut l = layout::Layout::default();
-    window_layout(r, cfg, scale, list_w, 0.0, &[1.0], &mut l);
+    window_layout(r, cfg, scale, caption, list_w, 0.0, &[1.0], &mut l);
     grid_for(cell, cfg, scale, l.panes[0])
 }
 
@@ -1322,14 +1337,13 @@ impl State {
     /// them, where dragging moves the window.
     pub fn caption_gaps(&self) -> Vec<ui::Rect> {
         let bar = self.tab_bar();
-        let m = self.metrics();
         let mut taken: Vec<(f32, f32)> = bar
             .tabs
             .iter()
             .map(|t| t.rect)
             .chain([bar.plus, bar.menu])
             .chain([bar.minimize, bar.maximize, bar.close].into_iter().flatten())
-            .filter(|r| r.y < bar.height && r.w > 0.0)
+            .filter(|r| r.y < bar.height && r.x < bar.header.w && r.w > 0.0)
             .map(|r| (r.x, r.x + r.w))
             .collect();
         taken.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1341,8 +1355,8 @@ impl State {
             }
             x = x.max(b);
         }
-        if m.width > x + 1.0 {
-            gaps.push(ui::Rect { x, y: 0.0, w: m.width - x, h: bar.height });
+        if bar.header.w > x + 1.0 {
+            gaps.push(ui::Rect { x, y: 0.0, w: bar.header.w - x, h: bar.height });
         }
         gaps
     }
@@ -1381,19 +1395,18 @@ impl State {
         Metrics { width: w as f32, height: h as f32, scale: self.scale(), cw: cell.width, ch: cell.height }
     }
 
+    /// Where the panes start: below the tab bar, or at the top of the
+    /// window when the tabs are in a list on the left.
     fn top(&self) -> f32 {
-        chrome::tab_bar_height(&self.metrics())
+        match self.tab_position {
+            TabPosition::Top => chrome::tab_bar_height(&self.metrics()),
+            TabPosition::Left => 0.0,
+        }
     }
 
     /// Window controls in the tab bar for this platform.
     fn caption(&self) -> Caption {
-        if !self.own_title_bar() {
-            Caption::NONE
-        } else if cfg!(target_os = "macos") {
-            Caption { buttons: false, left_inset: (78.0 * self.scale()).round() }
-        } else {
-            Caption { buttons: true, left_inset: 0.0 }
-        }
+        caption_for(self.own_title_bar(), self.scale())
     }
 
     pub fn tab_bar(&self) -> chrome::TabBar {
@@ -1452,7 +1465,7 @@ impl State {
             None => cfg.font_size,
         };
         let cell = self.cell_for(font_pt);
-        let grid = new_tab_grid(&self.renderer, cell, cfg, self.window.scale_factor(), self.tab_list_w);
+        let grid = new_tab_grid(&self.renderer, cell, cfg, self.window.scale_factor(), &self.caption(), self.tab_list_w);
         let session = Session::spawn(cfg, grid, listener.clone(), cwd)
             .map_err(|e| format!("starting {}: {e}", if cfg.shell.is_empty() { "shell" } else { &cfg.shell }))?;
         let code_theme = if self.palette.dark { &cfg.code_theme_dark } else { &cfg.code_theme_light };
@@ -1502,7 +1515,7 @@ impl State {
         let weights: Vec<f32> = self.tabs[r.clone()].iter().map(|t| t.weight).collect();
         let chat = self.group_chat_px(cfg, r.clone());
         let scale = self.window.scale_factor();
-        window_layout(&self.renderer, cfg, scale, self.tab_list_w, chat, &weights, &mut l);
+        window_layout(&self.renderer, cfg, scale, &self.caption(), self.tab_list_w, chat, &weights, &mut l);
         let fits = layout::can_split(&l, k, pane_gap(scale as f32), self.min_pane_px(cfg));
         self.layout = l;
         if !fits {
@@ -1891,7 +1904,7 @@ impl State {
             weights.clear();
             weights.extend(self.tabs[r.clone()].iter().map(|t| t.weight));
             let chat = self.group_chat_px(cfg, r.clone());
-            window_layout(&self.renderer, cfg, scale, self.tab_list_w, chat, &weights, &mut self.layout);
+            window_layout(&self.renderer, cfg, scale, &self.caption(), self.tab_list_w, chat, &weights, &mut self.layout);
             let cell = self.cell_for(self.tabs[r.start].font_pt);
           for i in r.clone() {
             let size = grid_for(cell, cfg, scale, self.layout.panes[i - r.start]);
@@ -1917,7 +1930,7 @@ impl State {
         let g = self.grid;
         let size = match self.tabs.get(self.active) {
             Some(tab) => tab.grid,
-            None => new_tab_grid(&self.renderer, self.renderer.cell(), cfg, scale, self.tab_list_w),
+            None => new_tab_grid(&self.renderer, self.renderer.cell(), cfg, scale, &self.caption(), self.tab_list_w),
         };
         self.relayout(cfg);
         if changed {
@@ -1950,7 +1963,7 @@ impl State {
             (self.group_chat_px(cfg, r.clone()), self.tabs[r].iter().map(|t| t.weight).collect())
         };
         let mut l = std::mem::take(&mut self.layout);
-        window_layout(&self.renderer, cfg, self.window.scale_factor(), self.tab_list_w, chat, &weights, &mut l);
+        window_layout(&self.renderer, cfg, self.window.scale_factor(), &self.caption(), self.tab_list_w, chat, &weights, &mut l);
         self.layout = l;
     }
 
@@ -2117,7 +2130,6 @@ impl State {
         let chat = self.chat_layout(cfg);
         let groups = self.groups();
         let focused: Vec<usize> = groups.iter().map(|r| self.group_focus_in(r.clone())).collect();
-        let window_title = self.tab().shell_title.clone().unwrap_or_else(|| self.tab().label.clone());
         let chat_focused = self.tab().chat.focused && self.focused && matches!(self.overlay, Overlay::None);
         // Lock through cloned handles so the guards don't borrow `self.tabs`
         // (the tab bar needs every tab's title while the panes update).
@@ -2185,7 +2197,6 @@ impl State {
                 position: self.tab_position,
                 tab_scroll: self.tab_scroll,
                 list_width: self.tab_list_w,
-                title: &window_title,
                 maximized: self.window.is_maximized(),
                 titles: focused.iter().map(|&i| self.tabs[i].label.as_str()).collect(),
                 active: self.group_of(self.active).0,
@@ -3744,7 +3755,7 @@ impl State {
                 (Hover::Maximize, WindowButton::Left) => self.window.set_maximized(!self.window.is_maximized()),
                 (Hover::CloseWindow, WindowButton::Left) => return Some(Action::Quit),
                 // The empty part of the list: where the tabs go.
-                (Hover::None, WindowButton::Left | WindowButton::Right) if y >= bar.height => {
+                (Hover::None, WindowButton::Left | WindowButton::Right) if !bar.header.contains(x, y) => {
                     self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
                     self.window.request_redraw();
                 }
@@ -3753,7 +3764,7 @@ impl State {
                     self.overlay = Overlay::Menu(Menu::tab_position(x, y, self.tab_position));
                     self.window.request_redraw();
                 }
-                (Hover::None, WindowButton::Left) if self.own_title_bar() && y < bar.height => {
+                (Hover::None, WindowButton::Left) if self.own_title_bar() && bar.header.contains(x, y) => {
                     // Empty bar: drag the window; double-click maximizes.
                     let now = Instant::now();
                     if self.last_bar_click.is_some_and(|t| now - t < MULTI_CLICK) {
@@ -3767,7 +3778,12 @@ impl State {
                 (Hover::MenuButton, WindowButton::Left) => {
                     let bar = self.tab_bar();
                     let sel = self.has_selection();
-                    self.overlay = Overlay::Menu(Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.groups().len(), &self.keymap));
+                    let mut menu = Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.groups().len(), &self.keymap);
+                    if bar.list.is_some() {
+                        // ⋮ is at the left: the menu opens to its right.
+                        (menu.x, menu.align_right) = (bar.menu.x, false);
+                    }
+                    self.overlay = Overlay::Menu(menu);
                     self.window.request_redraw();
                 }
                 (Hover::Plus, WindowButton::Left) => return Some(Action::NewTab),

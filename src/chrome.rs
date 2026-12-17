@@ -145,8 +145,11 @@ impl Caption {
 }
 
 pub struct TabBar {
-    /// Height of the bar along the top (left: of the strip above the list).
+    /// Height of the bar along the top (left: of the row above the list).
     pub height: f32,
+    /// The bar along the top, or (left) the row above the tab list with
+    /// the menu, the window buttons and room to drag the window.
+    pub header: Rect,
     /// The tab list down the left side, when the tabs are there.
     pub list: Option<Rect>,
     pub tabs: Vec<TabSlot>,
@@ -163,7 +166,7 @@ pub struct TabBar {
 impl TabBar {
     /// (x, y) is on the bar, or the strip and the list.
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        y < self.height || self.list.is_some_and(|l| l.contains(x, y))
+        self.header.contains(x, y) || self.list.is_some_and(|l| l.contains(x, y))
     }
 }
 
@@ -197,14 +200,31 @@ fn caption_button_width(m: &Metrics) -> f32 {
     m.px(46.0)
 }
 
-/// The tab bar for `count` tabs: along the top, or a strip with the menu
-/// and window buttons over a list of tabs down the left side whose first
-/// row shows tab `scroll`.
+/// Room to drag the window by, beside ⋮ in the row above the tab list.
+fn drag_strip(m: &Metrics) -> f32 {
+    m.px(20.0)
+}
+
+/// The tab list's width in pixels: `list_w` logical pixels, or wider if
+/// the row above it needs more for the menu, room to drag and the window
+/// buttons.
+pub fn list_px(m: &Metrics, caption: &Caption, list_w: f32) -> f32 {
+    let buttons = if caption.buttons { 3.0 * caption_button_width(m) } else { 0.0 };
+    let need = caption.left_inset + tab_bar_height(m) + drag_strip(m) + buttons;
+    m.px(list_w).max(need.ceil()).min(m.width)
+}
+
+/// The tab bar for `count` tabs: along the top, or a list of tabs down
+/// the left side whose first row shows tab `scroll`, under a row with the
+/// menu and window buttons; the terminal beside the list then reaches the
+/// top of the window.
 /// `list_w` is the tab list's width in logical pixels (left only).
 pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPosition, list_w: f32, scroll: usize) -> TabBar {
     let h = tab_bar_height(m);
     let button = h;
-    let (mut right, mut minimize, mut maximize, mut close) = (m.width, None, None, None);
+    let header_w = if position == TabPosition::Left { list_px(m, caption, list_w) } else { m.width };
+    let header = Rect { x: 0.0, y: 0.0, w: header_w, h };
+    let (mut right, mut minimize, mut maximize, mut close) = (header_w, None, None, None);
     if caption.buttons {
         let bw = caption_button_width(m);
         close = Some(Rect { x: right - bw, y: 0.0, w: bw, h });
@@ -212,9 +232,10 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         minimize = Some(Rect { x: right - 3.0 * bw, y: 0.0, w: bw, h });
         right -= 3.0 * bw;
     }
-    let menu = Rect { x: right - button, y: 0.0, w: button, h };
     if position == TabPosition::Left {
-        let w = m.px(list_w);
+        // ⋮ first (after macOS's buttons), then room to drag the window.
+        let menu = Rect { x: caption.left_inset, y: 0.0, w: button, h };
+        let w = header_w;
         let list = Rect { x: 0.0, y: h, w, h: (m.height - h).max(0.0) };
         let row = |k: usize| Rect { x: 0.0, y: h + (k as f32 - scroll as f32) * h, w, h };
         let tabs = (0..count)
@@ -230,8 +251,9 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         let plus = if count < scroll { Rect::default() } else { row(count) };
         let grab = m.px(4.0);
         let edge = Some(Rect { x: w - grab, y: h, w: 2.0 * grab, h: list.h });
-        return TabBar { height: h, list: Some(list), tabs, plus, menu, minimize, maximize, close, edge };
+        return TabBar { height: h, header, list: Some(list), tabs, plus, menu, minimize, maximize, close, edge };
     }
+    let menu = Rect { x: right - button, y: 0.0, w: button, h };
     let gap = m.px(4.0);
     let left = caption.left_inset + gap;
     // Keep a strip of empty bar after "+" so there is always somewhere to
@@ -248,7 +270,7 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         })
         .collect();
     let plus = Rect { x: left + count as f32 * tab_w, y: 0.0, w: button, h };
-    TabBar { height: h, list: None, tabs, plus, menu, minimize, maximize, close, edge: None }
+    TabBar { height: h, header, list: None, tabs, plus, menu, minimize, maximize, close, edge: None }
 }
 
 /// Which window edge or corner (x, y) is on, for resizing a window without
@@ -819,7 +841,10 @@ mod tests {
         assert_eq!((t.tabs[1].rect.y, t.tabs[1].rect.w, t.tabs[1].rect.h), (2.0 * bar, 200.0, bar));
         assert_eq!(t.plus.y, bar + 3.0 * bar);
         assert!(t.tabs[1].rect.contains(t.tabs[1].close.x + 1.0, t.tabs[1].close.y + 1.0), "close inside its row");
-        assert!(t.contains(10.0, 2.5 * bar) && t.contains(900.0, 5.0) && !t.contains(500.0, 300.0));
+        // The row above the list is only as wide as the list: the
+        // terminal beside it reaches the top of the window.
+        assert_eq!(t.header, Rect { x: 0.0, y: 0.0, w: 200.0, h: bar });
+        assert!(t.contains(10.0, 2.5 * bar) && t.contains(150.0, 5.0) && !t.contains(900.0, 5.0) && !t.contains(500.0, 300.0));
     }
 
     #[test]
@@ -858,13 +883,22 @@ mod tests {
     }
 
     #[test]
-    fn left_mode_keeps_menu_and_buttons_in_the_strip() {
+    fn left_mode_puts_menu_room_to_drag_and_buttons_above_the_list() {
         let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
         let cap = Caption { buttons: true, left_inset: 0.0 };
         let t = tab_bar(&m, 3, &cap, TabPosition::Left, 200.0, 0);
         let close = t.close.unwrap();
-        assert_eq!((t.menu.y, close.x + close.w), (0.0, 1000.0));
-        assert_eq!(t.menu.x + t.menu.w, t.minimize.unwrap().x);
+        // ⋮ at the left, the buttons at the list's right edge.
+        assert_eq!((t.menu.x, t.menu.y, close.x + close.w), (0.0, 0.0, 200.0));
+        assert!(t.minimize.unwrap().x - (t.menu.x + t.menu.w) >= drag_strip(&m), "room to drag the window");
+        // A list too narrow for that row grows to fit it.
+        let narrow = tab_bar(&m, 3, &cap, TabPosition::Left, 120.0, 0);
+        let need = tab_bar_height(&m) + drag_strip(&m) + 3.0 * caption_button_width(&m);
+        assert_eq!((narrow.header.w, narrow.list.unwrap().w), (need, need));
+        assert_eq!(list_px(&m, &Caption::NONE, 120.0), 120.0, "nothing to fit without window buttons");
+        // macOS: its buttons, then ⋮.
+        let mac = tab_bar(&m, 3, &Caption { buttons: false, left_inset: 78.0 }, TabPosition::Left, 200.0, 0);
+        assert_eq!(mac.menu.x, 78.0);
     }
 
     #[test]

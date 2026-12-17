@@ -10,10 +10,11 @@ use crate::ui::Rect;
 pub struct Input<'a> {
     pub width: f32,
     pub height: f32,
-    /// Height of the tab bar (`chrome::tab_bar_height`), also the strip's.
+    /// Height of the tab bar (`chrome::tab_bar_height`), also of the row
+    /// above the tab list.
     pub bar: f32,
     pub position: TabPosition,
-    /// Width of the tab list in pixels (left only).
+    /// Width of the tab list in pixels (left only, `chrome::list_px`).
     pub list: f32,
     /// Width of the chat panel in pixels; 0 while it is closed.
     pub chat: f32,
@@ -26,7 +27,7 @@ pub struct Input<'a> {
 
 #[derive(Debug, Default)]
 pub struct Layout {
-    /// The tab bar (top), or the strip above the tab list (left).
+    /// The tab bar (top), or the row above the tab list (left).
     pub bar: Rect,
     /// The tab list (left only).
     pub list: Option<Rect>,
@@ -41,13 +42,20 @@ pub struct Layout {
 /// Divides the window; `out` keeps its vectors' capacity between calls.
 pub fn compute(i: &Input, out: &mut Layout) {
     let below = (i.height - i.bar).max(0.0);
-    out.bar = Rect { x: 0.0, y: 0.0, w: i.width, h: i.bar };
     let left = match i.position {
         TabPosition::Top => 0.0,
         TabPosition::Left => i.list.min(i.width),
     };
+    // With the tabs on the left the bar is only above the list: the
+    // panes and the chat beside it reach the top of the window.
+    let (bar_w, top) = match i.position {
+        TabPosition::Top => (i.width, i.bar),
+        TabPosition::Left => (left, 0.0),
+    };
+    let area_h = (i.height - top).max(0.0);
+    out.bar = Rect { x: 0.0, y: 0.0, w: bar_w, h: i.bar };
     out.list = (i.position == TabPosition::Left).then_some(Rect { x: 0.0, y: i.bar, w: left, h: below });
-    out.chat = (i.chat > 0.0).then_some(Rect { x: i.width - i.chat, y: i.bar, w: i.chat, h: below });
+    out.chat = (i.chat > 0.0).then_some(Rect { x: i.width - i.chat, y: top, w: i.chat, h: area_h });
     let area_w = (i.width - left - i.chat).max(0.0);
     out.panes.clear();
     out.dividers.clear();
@@ -63,11 +71,11 @@ pub fn compute(i: &Input, out: &mut Layout) {
             let share = if sum > 0.0 { i.weights[k] / sum } else { 1.0 / n as f32 };
             (share * room).round().min(room - used)
         };
-        out.panes.push(Rect { x, y: i.bar, w, h: below });
+        out.panes.push(Rect { x, y: top, w, h: area_h });
         used += w;
         x += w;
         if k + 1 < n {
-            out.dividers.push(Rect { x: x - i.gap, y: i.bar, w: 3.0 * i.gap, h: below });
+            out.dividers.push(Rect { x: x - i.gap, y: top, w: 3.0 * i.gap, h: area_h });
             x += i.gap;
         }
     }
@@ -123,10 +131,11 @@ mod tests {
     #[test]
     fn left_list_and_chat_take_their_strips() {
         let l = run(&Input { position: TabPosition::Left, chat: 300.0, ..input(&[1.0]) });
-        assert_eq!(l.bar, Rect { x: 0.0, y: 0.0, w: 1000.0, h: 30.0 });
+        // The bar is only above the list; panes and chat reach the top.
+        assert_eq!(l.bar, Rect { x: 0.0, y: 0.0, w: 200.0, h: 30.0 });
         assert_eq!(l.list, Some(Rect { x: 0.0, y: 30.0, w: 200.0, h: 570.0 }));
-        assert_eq!(l.chat, Some(Rect { x: 700.0, y: 30.0, w: 300.0, h: 570.0 }));
-        assert_eq!(l.panes, [Rect { x: 200.0, y: 30.0, w: 500.0, h: 570.0 }]);
+        assert_eq!(l.chat, Some(Rect { x: 700.0, y: 0.0, w: 300.0, h: 600.0 }));
+        assert_eq!(l.panes, [Rect { x: 200.0, y: 0.0, w: 500.0, h: 600.0 }]);
     }
 
     #[test]
