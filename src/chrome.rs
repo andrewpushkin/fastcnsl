@@ -226,7 +226,8 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
                 TabSlot { rect, close }
             })
             .collect();
-        let plus = if count < scroll { Rect::default() } else { Rect { w: button, ..row(count) } };
+        // "+" is a row like the tabs'.
+        let plus = if count < scroll { Rect::default() } else { row(count) };
         let grab = m.px(4.0);
         let edge = Some(Rect { x: w - grab, y: h, w: 2.0 * grab, h: list.h });
         return TabBar { height: h, list: Some(list), tabs, plus, menu, minimize, maximize, close, edge };

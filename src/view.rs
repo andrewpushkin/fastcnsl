@@ -378,7 +378,12 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
             continue;
         }
         let lit = c.hover == hover || (is_menu && c.menu_open);
-        if lit {
+        // In the tab list "+" is a row like a tab's, its + where titles start.
+        let row = left && !is_menu;
+        if lit && row {
+            let inset = px(4.0);
+            p.rounded(Layer::UiShapes, rect.x + inset, rect.y + px(2.0), rect.w - 2.0 * inset, rect.h - px(4.0), r, pal.ui_dim.rgba(0.3));
+        } else if lit {
             let inset = m.scale * 5.0;
             p.rounded(Layer::UiShapes, rect.x + inset, rect.y + inset, rect.w - 2.0 * inset, rect.h - 2.0 * inset, r, pal.ui_dim.rgba(0.3));
         }
@@ -393,7 +398,8 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
                 p.rounded(Layer::UiShapes, cx - d / 2.0, y - d / 2.0, d, d, d / 2.0, color.rgba(1.0));
             }
         } else {
-            p.icon(Layer::UiText, '+', rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, color.rgba(1.0));
+            let x = if row { rect.x + px(4.0) + 1.5 * m.cw } else { rect.x + rect.w / 2.0 };
+            p.icon(Layer::UiText, '+', x, rect.y + rect.h / 2.0, color.rgba(1.0));
         }
     }
 
@@ -1370,8 +1376,10 @@ mod tests {
         let current = bg.iter().filter(|i| i.color == f.palette.current_match_bg.rgba(1.0)).count();
         let other = bg.iter().filter(|i| i.color == f.palette.match_bg.rgba(1.0)).count();
         assert_eq!((current, other), (3, 3), "one current and one other 3-letter match");
-        // The search bar is drawn with its ↑ ↓ + × buttons.
-        assert!(c.glyph_count(Layer::UiText) >= "Aafoo3/3".len() + 4);
+        // The search bar is drawn with its ↑ ↓ + × buttons: ↑ ↓ as glyphs,
+        // + as two bars and × as a cross.
+        assert!(c.glyph_count(Layer::UiText) >= "Aafoo3/3".len() + 2);
+        assert!(c.layer(Layer::UiText).len() >= c.glyph_count(Layer::UiText) + 3);
         let hover_bg = f.palette.ui_dim.rgba(0.3);
         c.paint(400.0, 300.0, |p| draw(p, &t, &f.view(), &ChromeView { hover: Hover::Search(ui::SearchHit::Next(0)), ..chrome(vec![]) }));
         assert!(c.layer(Layer::UiShapes).iter().any(|i| i.color == hover_bg), "hovered ↓ is highlighted");

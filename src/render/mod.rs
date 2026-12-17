@@ -212,6 +212,21 @@ impl<'a> Painter<'a> {
     /// Draws `c` with its ink centred on (cx, cy), for icons. Text glyphs
     /// sit on a baseline, which puts symbols like × visibly low in a button.
     pub fn icon(&mut self, layer: Layer, c: char, cx: f32, cy: f32, color: [f32; 4]) {
+        // × and + are drawn, centred exactly: GPUI gives no glyph ink
+        // bounds on Linux, and fonts place these glyphs differently.
+        let s = (self.cell.height * 0.42).round().max(5.0);
+        let t = self.cell.underline_thickness;
+        let (x, y) = ((cx - s / 2.0).round(), (cy - s / 2.0).round());
+        match c {
+            '×' => return self.cross(layer, x, y, s, t, color),
+            '+' => {
+                let mid = ((s - t) / 2.0).round();
+                self.rect(layer, x, y + mid, s, t, color);
+                self.rect(layer, x + mid, y, t, s, color);
+                return;
+            }
+            _ => {}
+        }
         let (w, h) = (self.cell.width, self.cell.height);
         let glyph = GlyphRef { c, style: GlyphStyle::REGULAR, face: self.face, baseline: 0.0 };
         self.push(layer, Instance { pos: [cx - w / 2.0, cy - h / 2.0], size: [w, h], color, kind: KIND_ICON, radius: 0.0, glyph: Some(glyph) });
@@ -459,11 +474,20 @@ mod tests {
     #[test]
     fn icons_are_centred_on_their_point() {
         let Some(mut c) = Canvas::new() else { return };
-        c.paint(100.0, 100.0, |p| p.icon(Layer::UiText, '×', 50.0, 40.0, [1.0; 4]));
+        let centre = |i: &Instance| (i.pos[0] + i.size[0] / 2.0, i.pos[1] + i.size[1] / 2.0);
+        let near = |(x, y): (f32, f32)| (x - 50.0).abs() <= 1.0 && (y - 40.0).abs() <= 1.0;
+        c.paint(100.0, 100.0, |p| p.icon(Layer::UiText, '↑', 50.0, 40.0, [1.0; 4]));
         let i = c.layer(Layer::UiText)[0];
-        let (mx, my) = (i.pos[0] + i.size[0] / 2.0, i.pos[1] + i.size[1] / 2.0);
-        assert!((mx - 50.0).abs() <= 1.0 && (my - 40.0).abs() <= 1.0, "centre at ({mx}, {my})");
-        assert_eq!(i.glyph.map(|g| g.c), Some('×'));
+        assert!(near(centre(&i)), "centre at {:?}", centre(&i));
+        assert_eq!(i.glyph.map(|g| g.c), Some('↑'));
+        // × is a drawn cross and + two bars, centred whatever the font.
+        c.paint(100.0, 100.0, |p| p.icon(Layer::UiText, '×', 50.0, 40.0, [1.0; 4]));
+        let l = c.layer(Layer::UiText);
+        assert!(l.len() == 1 && l[0].kind == KIND_CROSS && near(centre(&l[0])));
+        c.paint(100.0, 100.0, |p| p.icon(Layer::UiText, '+', 50.0, 40.0, [1.0; 4]));
+        let l = c.layer(Layer::UiText);
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().all(|i| i.glyph.is_none() && near(centre(i))), "{l:?}");
     }
 
     #[test]
