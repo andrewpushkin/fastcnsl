@@ -26,6 +26,27 @@ use crate::platform::keyboard::{Key, ModifiersState, NamedKey};
 use crate::platform::window::{ActiveEventLoop, CursorIcon, Request, ResizeDirection, Window};
 use crate::session::UserEvent;
 
+/// The key context of the terminal (while the Options window is closed).
+const TERMINAL: &str = "Terminal";
+
+/// Keys gpui-kit binds for itself that the terminal needs as plain keys:
+/// Tab and Shift+Tab move the focus (the Root context), and Ctrl+Shift+I
+/// opens GPUI's inspector. Key bindings run before `on_key_down`, so
+/// without these the terminal never sees the keys. `NoAction` in the
+/// terminal's context outranks those bindings there and only there: Tab
+/// still moves between the Options window's controls.
+fn terminal_keys() -> Vec<gpui_kit::KeyBinding> {
+    use gpui_kit::{KeyBinding, NoAction};
+    vec![
+        KeyBinding::new("tab", NoAction, Some(TERMINAL)),
+        KeyBinding::new("shift-tab", NoAction, Some(TERMINAL)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-i", NoAction, Some(TERMINAL)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-i", NoAction, Some(TERMINAL)),
+    ]
+}
+
 pub struct Host {
     app: App,
     el: ActiveEventLoop,
@@ -572,6 +593,7 @@ impl Render for Host {
             .id("fastcnsl")
             .size_full()
             .track_focus(&self.focus)
+            .when(self.options_page.is_none(), |root| root.key_context(TERMINAL))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(|host, e: &ModifiersChangedEvent, window, cx| {
                 host.dispatch(WindowEvent::ModifiersChanged(modifiers(&e.modifiers)), window, cx);
@@ -658,6 +680,7 @@ pub fn run(app: App, events: async_channel::Receiver<UserEvent>, linux_backend: 
     let application = application(linux_backend);
     application.with_assets(gpui_kit::assets::Assets).run(move |cx: &mut Cx| {
         gpui_kit::init(cx);
+        cx.bind_keys(terminal_keys());
         let (w, h) = app.initial_size(Some(cx.text_system().clone()));
         let custom = app.custom_title_bar();
         let bounds = Bounds::centered(None, gpui_kit::size(px(w), px(h)), cx);
@@ -725,6 +748,28 @@ mod tests {
         assert!(!types_text(&press("t", None, Modifiers::control_shift())));
         assert!(!types_text(&press("enter", None, Modifiers::none())));
         assert!(!types_text(&press("x", Some("x"), Modifiers::alt())), "Alt+x is a key, sent as ESC x");
+    }
+
+    #[test]
+    fn terminal_gets_tab_and_options_keep_it() {
+        // Any action stands in for gpui-kit's own (root::Tab is private).
+        use gpui_kit::component::dock::ToggleZoom as Focus;
+        let mut bindings = vec![
+            gpui_kit::KeyBinding::new("tab", Focus, Some("Root")),
+            gpui_kit::KeyBinding::new("shift-tab", Focus, Some("Root")),
+            gpui_kit::KeyBinding::new("ctrl-shift-i", Focus, None),
+        ];
+        bindings.extend(terminal_keys());
+        let keymap = gpui_kit::Keymap::new(bindings);
+        let context = |names: &[&str]| names.iter().map(|n| gpui_kit::KeyContext::parse(n).unwrap()).collect::<Vec<_>>();
+        let taken = |key: &'static str, names: &[&str]| !keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &context(names)).0.is_empty();
+        assert!(!taken("tab", &["Root", TERMINAL]));
+        assert!(!taken("shift-tab", &["Root", TERMINAL]));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!taken("ctrl-shift-i", &["Root", TERMINAL]));
+        // The Options window, outside the terminal's context.
+        assert!(taken("tab", &["Root"]));
+        assert!(taken("shift-tab", &["Root"]));
     }
 
     #[test]
