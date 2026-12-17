@@ -1969,6 +1969,16 @@ impl State {
     }
 
     /// The focused pane, as last laid out.
+    /// Where search boxes in `pane` start: below the box with ⋮ and the
+    /// window buttons if the pane reaches under it.
+    fn search_top(&self, pane: ui::Rect) -> f32 {
+        let top = self.top();
+        match self.tab_bar().corner {
+            Some(c) if pane.x + pane.w > c.x => top.max(c.y + c.h),
+            _ => top,
+        }
+    }
+
     fn pane(&self) -> ui::Rect {
         let k = if self.tabs.is_empty() { 0 } else { self.active - self.group_of(self.active).1.start };
         self.layout.panes.get(k).or(self.layout.panes.first()).copied().unwrap_or_default()
@@ -2148,12 +2158,14 @@ impl State {
             let window_focused = self.focused && matches!(self.overlay, Overlay::None);
             let padding = padding_px(cfg, scale);
             let gutter = gutter_px(cfg, self.renderer.cell().width, padding);
+            let search_tops: Vec<f32> = self.layout.panes.iter().map(|r| self.search_top(*r)).collect();
             let panes: Vec<_> = lives
                 .iter()
                 .zip(shown_range.clone())
                 .zip(frames)
                 .map(|((live, i), (flash, scroll))| {
                     let tab = &self.tabs[i];
+                    let rect = self.layout.panes.get(i - shown_range.start).copied().unwrap_or(pane);
                     let code: &dyn highlight::CodeRows = match &tab.scroller.window {
                         Some(w) => w,
                         None => &tab.code,
@@ -2167,6 +2179,7 @@ impl State {
                         scale,
                         padding,
                         top,
+                        search_top: search_tops.get(i - shown_range.start).copied().unwrap_or(top),
                         scrollbar_alpha: if i == self.active { self.scrollbar.fade.value } else { idle },
                         search_alpha: if i == self.active { self.search_fade.value } else { idle },
                         min_contrast: cfg.minimum_contrast,
@@ -2178,7 +2191,6 @@ impl State {
                         scroll: Some(scroll),
                         width: None,
                     };
-                    let rect = self.layout.panes.get(i - shown_range.start).copied().unwrap_or(pane);
                     let hover = if i == self.active { self.hover } else { Hover::None };
                     (rect, tab.scroller.shown(live), v, hover)
                 })
@@ -2329,7 +2341,8 @@ impl State {
         let tab = &self.tabs[self.chat_pane()?];
         let (w, h) = self.renderer.size();
         let px = self.chat_px(cfg, tab);
-        let top = self.top();
+        // Below the box with ⋮ and the window buttons, when it is there.
+        let top = self.top().max(self.tab_bar().corner.map_or(0.0, |c| c.h));
         let area = ui::Rect { x: w as f32 - px, y: top, w: px, h: h as f32 - top };
         let (ui, term) = (self.renderer.ui_cell(), self.renderer.cell());
         let title = format!("{} · {}", cfg.ai.provider.label(), cfg.ai.model_or_default());
@@ -3581,6 +3594,7 @@ impl State {
         let pane = self.pane();
         // The scrollbar and search bars are laid out in the pane.
         let lx = x - pane.x;
+        let search_top = self.search_top(pane);
         let tab = &mut self.tabs[self.active];
         let (hist, scrolled) = tab.scroll_metrics();
         let (screen, offset) = tab.shown(|t| (t.grid().screen_lines(), t.grid().display_offset()));
@@ -3588,7 +3602,7 @@ impl State {
 
         let over_bar = geo.as_ref().is_some_and(|g| g.track.contains(lx, y));
         let cell = self.renderer.cell();
-        let sg = ui::search_geometry(pane.w, top, scale, cell.width, cell.height, tab.search.boxes.len(), tab.search.picker);
+        let sg = ui::search_geometry(pane.w, search_top, scale, cell.width, cell.height, tab.search.boxes.len(), tab.search.picker);
         let over_search = tab.search.open && sg.contains(lx, y);
         let search_button = match sg.hit(lx, y).filter(|_| tab.search.open) {
             None | Some(SearchHit::Bar(_)) => Hover::None,
@@ -3772,7 +3786,7 @@ impl State {
                     let bar = self.tab_bar();
                     let sel = self.has_selection();
                     let mut menu = Menu::main(bar.menu.x + bar.menu.w, bar.height, sel, self.groups().len(), &self.keymap);
-                    if bar.list.is_some() {
+                    if bar.list.is_some() && bar.corner.is_none() {
                         // ⋮ is at the left: the menu opens to its right.
                         (menu.x, menu.align_right) = (bar.menu.x, false);
                     }
@@ -3822,12 +3836,13 @@ impl State {
         let pane = self.pane();
         // The scrollbar, search bars and gutter are laid out in the pane.
         let lx = x - pane.x;
+        let search_top = self.search_top(pane);
         if pressed && button == WindowButton::Left {
             let tab = &mut self.tabs[self.active];
             if tab.search.open {
                 let s = &mut tab.search;
                 let cell = self.renderer.cell();
-                let g = ui::search_geometry(pane.w, top, scale, cell.width, cell.height, s.boxes.len(), s.picker);
+                let g = ui::search_geometry(pane.w, search_top, scale, cell.width, cell.height, s.boxes.len(), s.picker);
                 if let Some(hit) = g.hit(lx, y) {
                     match hit {
                         SearchHit::Close(i) => s.remove_box(i),

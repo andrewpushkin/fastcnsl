@@ -154,6 +154,10 @@ pub struct TabBar {
     pub header: Rect,
     /// The tab list down the left side, when the tabs are there.
     pub list: Option<Rect>,
+    /// With the tabs on the left (not on macOS): a small box in the
+    /// window's top-right corner, over the terminal, holding ⋮ and the
+    /// window buttons.
+    pub corner: Option<Rect>,
     pub tabs: Vec<TabSlot>,
     pub plus: Rect,
     pub menu: Rect,
@@ -168,7 +172,7 @@ pub struct TabBar {
 impl TabBar {
     /// (x, y) is on the bar, or the strip and the list.
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        self.header.contains(x, y) || self.list.is_some_and(|l| l.contains(x, y))
+        self.header.contains(x, y) || self.list.is_some_and(|l| l.contains(x, y)) || self.corner.is_some_and(|c| c.contains(x, y))
     }
 }
 
@@ -207,13 +211,19 @@ fn drag_strip(m: &Metrics) -> f32 {
     m.px(20.0)
 }
 
-/// The tab list's width in pixels: `list_w` logical pixels, or wider if
-/// the row above it needs more for the menu, room to drag and the window
-/// buttons.
+/// The tab list's width in pixels: `list_w` logical pixels, or (macOS)
+/// wider if the row above it needs more for the traffic lights, the menu
+/// and room to drag.
 pub fn list_px(m: &Metrics, caption: &Caption, list_w: f32) -> f32 {
-    let buttons = if caption.buttons { 3.0 * caption_button_width(m) } else { 0.0 };
-    let need = caption.left_inset + tab_bar_height(m) + drag_strip(m) + buttons;
+    let need = if corner_box(caption) { 0.0 } else { caption.left_inset + tab_bar_height(m) + drag_strip(m) };
     m.px(list_w).max(need.ceil()).min(m.width)
+}
+
+/// With the tabs on the left, ⋮ and the window buttons go in a box at
+/// the top right; on macOS they stay at the top left, by the traffic
+/// lights.
+fn corner_box(caption: &Caption) -> bool {
+    caption.left_inset <= 0.0
 }
 
 /// The tab bar for `count` tabs: along the top, or a list of tabs down
@@ -226,7 +236,13 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
     let button = h;
     let header_w = if position == TabPosition::Left { list_px(m, caption, list_w) } else { m.width };
     let header = Rect { x: 0.0, y: 0.0, w: header_w, h };
-    let (mut right, mut minimize, mut maximize, mut close) = (header_w, None, None, None);
+    let left_mode = position == TabPosition::Left;
+    let corner = (left_mode && corner_box(caption)).then(|| {
+        let w = button + if caption.buttons { 3.0 * caption_button_width(m) } else { 0.0 };
+        let x = (m.width - w).max(header_w);
+        Rect { x, y: 0.0, w: (m.width - x).max(0.0), h }
+    });
+    let (mut right, mut minimize, mut maximize, mut close) = (corner.map_or(header_w, |c| c.x + c.w), None, None, None);
     if caption.buttons {
         let bw = caption_button_width(m);
         close = Some(Rect { x: right - bw, y: 0.0, w: bw, h });
@@ -235,8 +251,12 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         right -= 3.0 * bw;
     }
     if position == TabPosition::Left {
-        // ⋮ first (after macOS's buttons), then room to drag the window.
-        let menu = Rect { x: caption.left_inset, y: 0.0, w: button, h };
+        // ⋮ first in the corner box, or (macOS) after the traffic lights,
+        // then room to drag the window.
+        let menu = match corner {
+            Some(c) => Rect { x: c.x, y: 0.0, w: button, h },
+            None => Rect { x: caption.left_inset, y: 0.0, w: button, h },
+        };
         let w = header_w;
         let list = Rect { x: 0.0, y: h, w, h: (m.height - h).max(0.0) };
         let row = |k: usize| Rect { x: 0.0, y: h + (k as f32 - scroll as f32) * h, w, h };
@@ -253,7 +273,7 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         let plus = if count < scroll { Rect::default() } else { row(count) };
         let grab = m.px(4.0);
         let edge = Some(Rect { x: w - grab, y: h, w: 2.0 * grab, h: list.h });
-        return TabBar { height: h, header, list: Some(list), tabs, plus, menu, minimize, maximize, close, edge };
+        return TabBar { height: h, header, list: Some(list), corner, tabs, plus, menu, minimize, maximize, close, edge };
     }
     let menu = Rect { x: right - button, y: 0.0, w: button, h };
     let gap = m.px(4.0);
@@ -272,7 +292,7 @@ pub fn tab_bar(m: &Metrics, count: usize, caption: &Caption, position: TabPositi
         })
         .collect();
     let plus = Rect { x: left + count as f32 * tab_w, y: 0.0, w: button, h };
-    TabBar { height: h, header, list: None, tabs, plus, menu, minimize, maximize, close, edge: None }
+    TabBar { height: h, header, list: None, corner: None, tabs, plus, menu, minimize, maximize, close, edge: None }
 }
 
 /// Which window edge or corner (x, y) is on, for resizing a window without
@@ -886,22 +906,25 @@ mod tests {
     }
 
     #[test]
-    fn left_mode_puts_menu_room_to_drag_and_buttons_above_the_list() {
+    fn left_mode_puts_menu_and_buttons_in_a_small_box_at_the_top_right() {
         let m = Metrics { width: 1000.0, height: 600.0, scale: 1.0, cw: 8.0, ch: 17.0 };
         let cap = Caption { buttons: true, left_inset: 0.0 };
         let t = tab_bar(&m, 3, &cap, TabPosition::Left, 200.0, 0);
-        let close = t.close.unwrap();
-        // ⋮ at the left, the buttons at the list's right edge.
-        assert_eq!((t.menu.x, t.menu.y, close.x + close.w), (0.0, 0.0, 200.0));
-        assert!(t.minimize.unwrap().x - (t.menu.x + t.menu.w) >= drag_strip(&m), "room to drag the window");
-        // A list too narrow for that row grows to fit it.
-        let narrow = tab_bar(&m, 3, &cap, TabPosition::Left, 120.0, 0);
-        let need = tab_bar_height(&m) + drag_strip(&m) + 3.0 * caption_button_width(&m);
-        assert_eq!((narrow.header.w, narrow.list.unwrap().w), (need, need));
-        assert_eq!(list_px(&m, &Caption::NONE, 120.0), 120.0, "nothing to fit without window buttons");
-        // macOS: its buttons, then ⋮.
+        let (min, close, corner) = (t.minimize.unwrap(), t.close.unwrap(), t.corner.unwrap());
+        // ⋮, –, □, × side by side, ending at the window's right edge.
+        let w = tab_bar_height(&m) + 3.0 * caption_button_width(&m);
+        assert_eq!(corner, Rect { x: 1000.0 - w, y: 0.0, w, h: t.height });
+        assert_eq!((t.menu.x, t.menu.y, min.x, close.x + close.w), (corner.x, 0.0, corner.x + t.menu.w, 1000.0));
+        assert!(t.contains(close.x + 1.0, 5.0) && !t.contains(corner.x - 2.0, 5.0));
+        // The row above the list is all room to drag; the list keeps its width.
+        assert_eq!(t.header, Rect { x: 0.0, y: 0.0, w: 200.0, h: t.height });
+        assert_eq!(tab_bar(&m, 3, &cap, TabPosition::Left, 120.0, 0).list.unwrap().w, 120.0);
+        // No window buttons (the OS draws the title bar): ⋮ alone.
+        assert_eq!(tab_bar(&m, 3, &Caption::NONE, TabPosition::Left, 200.0, 0).corner.unwrap().w, tab_bar_height(&m));
+        // macOS: its buttons, then ⋮, at the top left; no box.
         let mac = tab_bar(&m, 3, &Caption { buttons: false, left_inset: 78.0 }, TabPosition::Left, 200.0, 0);
-        assert_eq!(mac.menu.x, 78.0);
+        assert_eq!((mac.menu.x, mac.corner), (78.0, None));
+        assert!(tab_bar(&m, 3, &cap, TabPosition::Top, 200.0, 0).corner.is_none());
     }
 
     #[test]

@@ -33,6 +33,9 @@ pub struct View<'a> {
     pub padding: f32,
     /// Height of the tab bar; the terminal is drawn below it.
     pub top: f32,
+    /// Where the search boxes start: `top`, or below the box with ⋮ and
+    /// the window buttons when the pane reaches under it.
+    pub search_top: f32,
     pub scrollbar_alpha: f32,
     pub search_alpha: f32,
     /// Text on a coloured background is made at least this readable
@@ -295,6 +298,12 @@ fn draw_tab_bar(p: &mut Painter<'_>, pal: &Palette, m: &Metrics, c: &ChromeView<
     let px = |v: f32| (v * m.scale).round();
     if let Some(list) = bar.list {
         p.rect(Layer::UiShapes, list.x, list.y, list.w, list.h, bar_bg.rgba(1.0));
+    }
+    if let Some(k) = bar.corner {
+        // A box over the terminal's top-right corner, round at the bottom left.
+        p.rounded(Layer::UiShapes, k.x, k.y, k.w, k.h, r, bar_bg.rgba(1.0));
+        p.rect(Layer::UiShapes, k.x, k.y, k.w, r, bar_bg.rgba(1.0));
+        p.rect(Layer::UiShapes, k.x + r, k.y, k.w - r, k.h, bar_bg.rgba(1.0));
     }
     let left = bar.list.is_some();
 
@@ -873,7 +882,7 @@ fn draw_scrollbar<T>(p: &mut Painter<'_>, term: &Term<T>, v: &View<'_>) {
 fn draw_search_bar(p: &mut Painter<'_>, v: &View<'_>, hover: Hover) {
     let s = v.search;
     let (cw, ch) = (p.cell.width, p.cell.height);
-    let g = ui::search_geometry(v.width.unwrap_or(p.width), v.top, v.scale, cw, ch, s.boxes.len(), s.picker);
+    let g = ui::search_geometry(v.width.unwrap_or(p.width), v.search_top, v.scale, cw, ch, s.boxes.len(), s.picker);
     for (i, b) in s.boxes.iter().enumerate() {
         draw_search_box(p, v, &g, i, b, hover);
     }
@@ -1034,6 +1043,7 @@ mod tests {
                 scale: 1.0,
                 padding: 0.0,
                 top: 30.0,
+                search_top: 30.0,
                 scrollbar_alpha: 1.0,
                 search_alpha: 1.0,
                 min_contrast: 4.5,

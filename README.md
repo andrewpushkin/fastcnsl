@@ -294,9 +294,10 @@ Tabs run along the top, or in a list down the left side: Options → General
 → Tabs (`tab_position = "left"`), or click the empty part of the list
 (right-click the empty tab bar) and choose. Drag the list's right edge to
 make it wider or narrower. The list scrolls with the wheel when there are
-more tabs than fit. With the list, there is no bar across the window: ⋮ and
-the window buttons are in a row above the list, with room between them to
-drag the window, and the terminal reaches the top of the window.
+more tabs than fit. With the list, there is no bar across the window and
+the terminal reaches the top of the window: ⋮ and the window buttons are in
+a small box in its top-right corner (on macOS, ⋮ is by the window buttons
+at the top left), and the row above the list is where you drag the window.
 
 Ctrl+= and Ctrl+- zoom the font of the tab you are in, and Ctrl+Shift+Backspace
 puts it back; other tabs keep their size, and the tab bar stays as it is.
